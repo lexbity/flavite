@@ -119,6 +119,7 @@ Normal/build:
 
 - `blake3` (normal)
 - `notify` (normal)
+- `tracing` (normal)
 
 Dev-only:
 
@@ -257,7 +258,7 @@ Normal/build:
 - `rusqlite` ← flavite-api, flavite-index, xtask
 - `similar` ← flavite-vault
 - `tantivy` ← flavite-index, xtask
-- `tracing` ← flavite-api, flavite-buffer, flavite-cli, flavite-editor, flavite-index, flavite-ui, flavite-vault
+- `tracing` ← flavite-api, flavite-buffer, flavite-cli, flavite-editor, flavite-fs, flavite-index, flavite-ui, flavite-vault
 - `zip` ← flavite-api, flavite-cli, flavite-theme, flavite-ui
 - `zstd` ← flavite-vault
 

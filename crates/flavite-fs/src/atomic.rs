@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::fs::{Fs, Result};
+use crate::fs::{Fs, FsError, Result, fsync_dir_advisory};
 
 use blake3;
 
@@ -74,9 +74,11 @@ pub fn atomic_write<F: Fs + ?Sized>(fs: &F, path: &Path, bytes: &[u8]) -> Result
     // Step 6: Atomic rename (replace existing)
     fs.rename_replace(&temp_path, &target)?;
 
-    // Step 7: fsync the directory
+    // Step 7: fsync the directory — advisory (D-5): the rename already
+    // committed, so an unsupported dir-sync downgrades the durability
+    // tier (with a tracing event) instead of failing after commit.
     if let Some(dir) = target.parent() {
-        fs.fsync_dir(dir)?;
+        fsync_dir_advisory(fs, dir)?;
     }
 
     // Step 8: Hash the written file
@@ -112,15 +114,33 @@ pub fn list_orphan_temps<F: Fs>(fs: &F, dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(orphans)
 }
 
+/// Outcome of [`cleanup_orphan_temps`]: what was actually removed vs. what
+/// could not be removed because another process holds it open (Windows
+/// sharing). Counts are honest — a failed removal is never counted as a
+/// removal (spec Slice 3, debt B-11).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CleanupReport {
+    /// Orphan temp files actually removed.
+    pub removed: usize,
+    /// Orphan temp files skipped because they are in use by another
+    /// process ([`FsError::SharingViolation`]); a later cleanup may win.
+    pub skipped_shared: usize,
+}
+
 /// Cleanup orphan temporary files in a directory.
-pub fn cleanup_orphan_temps<F: Fs>(fs: &F, dir: &Path) -> Result<usize> {
+pub fn cleanup_orphan_temps<F: Fs>(fs: &F, dir: &Path) -> Result<CleanupReport> {
     let orphans = list_orphan_temps(fs, dir)?;
-    let mut count = 0;
+    let mut report = CleanupReport::default();
 
     for orphan in orphans {
-        let _ = fs.remove(&orphan);
-        count += 1;
+        match fs.remove(&orphan) {
+            Ok(()) => report.removed += 1,
+            Err(FsError::SharingViolation(_)) => report.skipped_shared += 1,
+            // Other failures (vanished meanwhile, permission): not counted
+            // either way — the file simply is not proven gone.
+            Err(_) => {}
+        }
     }
 
-    Ok(count)
+    Ok(report)
 }

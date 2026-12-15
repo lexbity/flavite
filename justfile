@@ -92,7 +92,7 @@ lint-arch:
     check_absent 'fn apply_attachment\b' crates
     # The Session-global `open_buffers` map (C1-adjacent) is gone; the name
     # may still appear in prose (the memo NFR-1 bound references it).
-    check_absent 'self\.open_buffers|open_buffers\s*:' crates/flavite-vault/src/session.rs
+    check_absent 'self\.open_buffers|open_buffers\s*:' crates/flavite-vault/src/session/mod.rs
     check_absent 'not yet implemented' crates/flavite-vault/src/rename
     check_absent 'JournalRecovery\b' crates
     check_absent 'normalize_target_key' crates
@@ -118,16 +118,17 @@ lint-arch:
     # RFC-0005 S5 grep gates: the 250 ms poll cadence is dead (the event
     # spine owns freshness; the 5 s sweep is recovery only), and the graph
     # pump holds ONE revalidated long-lived connection — the read-only open
-    # appears exactly once in graph_service.rs (inside MaybeConnection)
-    # and never inside the run_service_attempt pump body.
+    # appears exactly once in graph_service/worker.rs (inside
+    # MaybeConnection; the god file was split after RFC-0005) and never
+    # inside the run_service_attempt pump body.
     check_absent 'Directive::Poll' crates
     check_absent 'GRAPH_POLL_INTERVAL' crates
     # RFC-0005 S6: the §12.1 UI pulse relay is dead — no host layer kicks
     # the graph service; the writer broadcast and the stamp watch own
     # freshness.
     check_absent 'graph_notify_changed' crates
-    test "$(rg -c 'open_with_flags' crates/flavite-api/src/graph_service.rs)" -eq 1
-    ! awk '/^fn run_service_attempt\(/,/^}$/' crates/flavite-api/src/graph_service.rs \
+    test "$(rg -c 'open_with_flags' crates/flavite-api/src/graph_service/worker.rs)" -eq 1
+    ! awk '/fn run_service_attempt\(/,/^}$/' crates/flavite-api/src/graph_service/worker.rs \
         | rg -q 'open_with_flags'
     echo "lint-arch passed (RFC-0002 debt gates + RFC-0004/0005 greps)."
 

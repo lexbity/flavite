@@ -2,7 +2,9 @@
 
 use flavite_fs::fs::{Fs, FsError};
 use flavite_fs::os::OsFs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use tempfile::tempdir;
 
 #[test]
@@ -104,6 +106,86 @@ fn os_fs_rename_replace() {
     assert_eq!(content, b"from content");
 }
 
+/// Rename-over replaces the destination *name*: a pre-existing hardlink
+/// alias keeps the old bytes. True for Unix rename(2) and for Windows
+/// ReplaceFileW alike (spec D-9) — the save path relies on the name, not
+/// the inode, changing atomically.
+#[test]
+fn os_fs_rename_replace_over_existing_preserves_hardlink_alias_bytes() {
+    let fs = OsFs::new();
+    let dir = tempdir().unwrap();
+    let from = dir.path().join("from.txt");
+    let to = dir.path().join("to.txt");
+    let alias = dir.path().join("alias.txt");
+    std::fs::write(&from, b"new bytes").unwrap();
+    std::fs::write(&to, b"old bytes").unwrap();
+    std::fs::hard_link(&to, &alias).unwrap();
+
+    fs.rename_replace(&from, &to).unwrap();
+
+    assert_eq!(std::fs::read(&to).unwrap(), b"new bytes");
+    assert_eq!(
+        std::fs::read(&alias).unwrap(),
+        b"old bytes",
+        "hardlink alias retains the displaced object"
+    );
+}
+
+/// Behavioral sharing test: a destination held open with share-denied
+/// must surface `SharingViolation`. Ignored until the windows-latest leg
+/// (Slice 8): Wine permits open-file replacement that NTFS denies, so
+/// running it under Wine would assert the *wrong* platform's semantics.
+/// The error-code classification itself is unit-tested in `os_win`.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs windows-latest (Slice 8): Wine permits open-file replace that NTFS denies"]
+fn rename_replace_over_exclusively_open_dest_is_sharing_violation() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::CreateFileW;
+
+    fn wide(path: &Path) -> Vec<u16> {
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        wide.push(0);
+        wide
+    }
+
+    let fs = OsFs::new();
+    let dir = tempdir().unwrap();
+    let from = dir.path().join("from.txt");
+    let to = dir.path().join("to.txt");
+    std::fs::write(&from, b"new").unwrap();
+    std::fs::write(&to, b"old").unwrap();
+
+    // Hold the destination exclusively: share mode 0, write access.
+    // SAFETY: `wide` is NUL-terminated and outlives the call; the handle
+    // is closed before the assertions below.
+    let handle = unsafe {
+        CreateFileW(
+            wide(&to).as_ptr(),
+            0x4000_0000, // GENERIC_WRITE
+            0,           // share nothing
+            std::ptr::null(),
+            3, // OPEN_EXISTING
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_ne!(handle, INVALID_HANDLE_VALUE, "exclusive open must succeed");
+
+    let result = fs.rename_replace(&from, &to);
+
+    // SAFETY: `handle` is the live exclusive handle opened above.
+    unsafe {
+        _ = CloseHandle(handle);
+    }
+    assert!(
+        matches!(result, Err(FsError::SharingViolation(_))),
+        "expected SharingViolation, got {result:?}"
+    );
+    assert_eq!(std::fs::read(&to).unwrap(), b"old", "dest untouched");
+}
+
 #[test]
 fn os_fs_read_dir() {
     let fs = OsFs::new();
@@ -172,9 +254,31 @@ fn os_fs_validate_in_root_accepts_not_yet_created_targets() {
         assert!(matches!(result, Err(FsError::PathEscape(_))));
     }
 
-    // A `..` on a missing component chain cannot prove containment.
-    let result = fs.validate_in_root(root, &root.join("missing/../escaped.md"));
+    // A `..` that escapes the root is refused on every platform (the
+    // parent exists, so canonicalization resolves it out of the root).
+    let result = fs.validate_in_root(root, &root.join("../escaped.md"));
     assert!(matches!(result, Err(FsError::PathEscape(_))));
+
+    // A `..` on a *missing* component chain: on Unix the kernel cannot
+    // resolve through the missing component, so containment is unprovable
+    // and refused. Windows std canonicalize normalizes `..` lexically
+    // (GetFullPathName semantics) before existence checks, so the same
+    // path provably lands at `<root>/escaped.md` — inside — and is
+    // accepted. Both outcomes are sound; the security invariant (never
+    // accept an escape) is the cross-platform case above.
+    #[cfg(unix)]
+    {
+        let result = fs.validate_in_root(root, &root.join("missing/../escaped.md"));
+        assert!(matches!(result, Err(FsError::PathEscape(_))));
+    }
+    #[cfg(windows)]
+    {
+        fs.validate_in_root(root, &root.join("missing/../escaped.md"))
+            .unwrap();
+        // …while a missing chain that climbs *above* the root still escapes:
+        let result = fs.validate_in_root(root, &root.join("missing/../../escaped.md"));
+        assert!(matches!(result, Err(FsError::PathEscape(_))));
+    }
 }
 
 #[test]
@@ -182,16 +286,23 @@ fn os_fs_canonicalize() {
     let fs = OsFs::new();
     let temp_dir = tempdir().unwrap();
 
-    // Create a symlink
     let target = temp_dir.path().join("target.txt");
-    let link = temp_dir.path().join("link.txt");
-
     std::fs::write(&target, b"content").unwrap();
+
     #[cfg(unix)]
     {
+        let link = temp_dir.path().join("link.txt");
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
         let canonical = fs.canonicalize(&link).unwrap();
+        assert!(canonical.exists());
+    }
+    // No symlink privilege assumed on Windows: canonicalizing a real file
+    // must still yield an existing absolute path.
+    #[cfg(windows)]
+    {
+        let canonical = fs.canonicalize(&target).unwrap();
+        assert!(canonical.is_absolute());
         assert!(canonical.exists());
     }
 }
@@ -202,15 +313,22 @@ fn os_fs_resolve_symlink() {
     let temp_dir = tempdir().unwrap();
 
     let target = temp_dir.path().join("target.txt");
-    let link = temp_dir.path().join("link.txt");
-
     std::fs::write(&target, b"content").unwrap();
+
     #[cfg(unix)]
     {
+        let link = temp_dir.path().join("link.txt");
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
         let resolved = fs.resolve_symlink(&link).unwrap();
         assert!(resolved.exists());
+    }
+    #[cfg(windows)]
+    {
+        // A non-link file resolves to itself (canonical form).
+        let resolved = fs.resolve_symlink(&target).unwrap();
+        assert!(resolved.exists());
+        assert_eq!(resolved, fs.canonicalize(&target).unwrap());
     }
 }
 
@@ -314,6 +432,82 @@ fn os_fs_path_key_never_collapses_non_utf8_bytes() {
         b'n', b'o', b't', b'e', 0xff,
     ]));
     assert!(OsFs::new().encode_path_key(&path).is_err());
+}
+
+/// Native identity (spec D-3): stable across calls, non-zero, identical
+/// for a hardlink alias of the same file, distinct for a different file.
+/// Runs on every platform through the same assertions; on Windows the
+/// pair comes from `GetFileInformationByHandle`, on Unix from `stat`.
+#[test]
+fn native_file_identity_is_stable_nonzero_and_alias_equal() {
+    let fs = OsFs::new();
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    let other = dir.path().join("b.txt");
+    std::fs::write(&file, b"a").unwrap();
+    std::fs::write(&other, b"b").unwrap();
+    let alias = dir.path().join("a-alias.txt");
+    std::fs::hard_link(&file, &alias).unwrap();
+
+    let meta = fs.metadata(&file).unwrap();
+    assert_ne!(
+        meta.volume_id, 0,
+        "volume id must be real, not the (0,0) fallback"
+    );
+    assert_ne!(
+        meta.native_id, 0,
+        "native id must be real, not the (0,0) fallback"
+    );
+
+    // Stable across calls, and the public helper agrees with metadata().
+    let again = fs.metadata(&file).unwrap();
+    assert_eq!(
+        (meta.volume_id, meta.native_id),
+        (again.volume_id, again.native_id)
+    );
+    let helper = OsFs::file_identity(&file).unwrap();
+    assert_eq!(helper, (meta.volume_id, meta.native_id));
+
+    // Hardlink alias ⇒ identical pair; distinct file ⇒ distinct native id.
+    let via_alias = fs.metadata(&alias).unwrap();
+    assert_eq!(
+        (meta.volume_id, meta.native_id),
+        (via_alias.volume_id, via_alias.native_id)
+    );
+    let distinct = fs.metadata(&other).unwrap();
+    assert_ne!(meta.native_id, distinct.native_id);
+
+    // Directories have identities too (root keys are computed on them).
+    let dir_meta = fs.metadata(dir.path()).unwrap();
+    assert_ne!(dir_meta.native_id, 0);
+    assert_ne!(dir_meta.native_id, meta.native_id);
+}
+
+/// `file_identity` errors on a missing path (the graph-service stale-handle
+/// signal, B-13) instead of returning a comfortable fiction.
+#[test]
+fn file_identity_errors_for_missing_path() {
+    let dir = tempdir().unwrap();
+    let missing = dir.path().join("gone.txt");
+    assert!(OsFs::file_identity(&missing).is_err());
+}
+
+/// Windows directory flush honesty (spec D-5 step 1): the result is `Ok`
+/// (flush succeeded) or `FsyncUnsupported` (real NTFS refuses directory
+/// flushes — probe evidence) — never another error, never a panic, never
+/// fake success. Behavioral strength is Slice 8's windows-leg job.
+#[cfg(windows)]
+#[test]
+fn fsync_dir_windows_is_honest() {
+    let fs = OsFs::new();
+    let dir = tempdir().unwrap();
+    match fs.fsync_dir(dir.path()) {
+        Ok(()) | Err(FsError::FsyncUnsupported(_)) => {}
+        Err(other) => panic!("fsync_dir must be Ok or FsyncUnsupported, got {other:?}"),
+    }
+    // A missing directory is NotFound on every platform.
+    let missing = dir.path().join("no-such-dir");
+    assert!(matches!(fs.fsync_dir(&missing), Err(FsError::NotFound(_))));
 }
 
 #[test]

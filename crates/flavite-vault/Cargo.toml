@@ -34,6 +34,10 @@ zstd = { workspace = true }
 # UUIDs
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 
+# OS CSPRNG for operation keys (spec Slice 2, FR-11): replaces the former
+# hand-rolled /dev/urandom read and the all-zeros Windows stub.
+getrandom = "0.3"
+
 # Tracing
  tracing = { workspace = true }
 

@@ -1,7 +1,8 @@
 //! Single-instance advisory lock + focus IPC (§4.12, §4.13, R14).
 //!
 //! This module implements:
-//! 1. Advisory lock acquisition/release for single-instance enforcement
+//! 1. Single-instance enforcement via OS-held locks (`flavite_fs::lock`;
+//!    the former local advisory-lock type was deleted in spec Slice 2)
 //! 2. Focus IPC mechanism (Unix socket / named pipe)
 //! 3. Root guard + UUID lock ordering per §4.13
 //!
@@ -13,13 +14,11 @@
 //! - Second instance focuses first and exits
 
 use crate::types::VaultIdentity;
-use std::fs::{self, File, OpenOptions};
+use flavite_fs::{FileLock, LockError};
+use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
-
-/// Lock file mode (Unix: use O_EXCL for atomic creation).
-const LOCK_MODE: u32 = 0o600;
 
 /// Errors related to instance management.
 #[derive(Debug, Error)]
@@ -57,87 +56,6 @@ pub enum InstanceError {
 
 /// Type alias for instance results.
 pub type InstanceResult<T> = Result<T, InstanceError>;
-
-/// Advisory lock for single-instance enforcement.
-///
-/// On Unix: uses flock(2) on a lock file.
-/// On Windows: uses LockFileEx.
-/// Locks are automatically released when the file is closed.
-#[derive(Debug)]
-pub struct AdvisoryLock {
-    /// The path to the lock file.
-    path: PathBuf,
-    /// The lock file itself.
-    _file: File,
-    /// Platform-specific lock state.
-    #[cfg(unix)]
-    _lock_state: std::os::unix::io::RawFd,
-    #[cfg(windows)]
-    _lock_handle: std::os::windows::io::RawHandle,
-}
-
-impl AdvisoryLock {
-    /// Acquire an advisory lock.
-    ///
-    /// Returns Ok(lock) if acquired, Err(AlreadyLocked) if another process
-    /// already holds it.
-    pub fn acquire(path: &Path) -> InstanceResult<Self> {
-        // Create parent directories
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        // Try to create the lock file exclusively
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-
-            let file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(LOCK_MODE)
-                .open(path)?;
-
-            // On Unix, flock is advisory - we just need exclusive creation
-            // The file handle itself prevents deletion by others
-            // For stub, we just use a dummy lock_state
-            Ok(Self {
-                path: path.to_path_buf(),
-                _file: file,
-                _lock_state: 0,
-            })
-        }
-
-        #[cfg(windows)]
-        {
-            // On Windows, we can use LockFileEx
-            let file = OpenOptions::new().write(true).create_new(true).open(path)?;
-
-            Ok(Self {
-                path: path.to_path_buf(),
-                _file: file,
-                _lock_handle: std::os::windows::io::RawHandle::new(0), // Placeholder
-            })
-        }
-    }
-
-    /// Check if a lock file exists at the given path.
-    pub fn exists(path: &Path) -> bool {
-        path.exists()
-    }
-
-    /// Release the lock (deletes the file).
-    pub fn release(&self) {
-        // On drop, the file is closed and can be deleted
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-impl Drop for AdvisoryLock {
-    fn drop(&mut self) {
-        self.release();
-    }
-}
 
 /// IPC mechanism for focusing the first instance.
 ///
@@ -335,10 +253,33 @@ impl InstanceManager {
     }
 }
 
+/// Whether `path` is currently held under an OS file lock.
+///
+/// Probing *is* a lock attempt: free ⇒ acquired and immediately released
+/// on drop (`false`); held ⇒ `AlreadyLocked` (`true`). This has two
+/// documented consequences (spec Slice 2):
+/// - it creates the (empty) lock file when absent — benign, the guards
+///   create it on open anyway;
+/// - there is a benign race: the holder may exit between probe and the
+///   caller's next action. Callers MUST treat `false` as "not running at
+///   probe time", never as a reservation (acquiring the real guard is the
+///   reservation). On unexpected I/O errors we cannot prove freedom, so
+///   we fall back to mere file presence (the pre-D-4 heuristic).
+fn lock_is_held(path: &Path) -> bool {
+    match FileLock::try_acquire(path) {
+        Ok(_) => false,
+        Err(LockError::AlreadyLocked) => true,
+        Err(LockError::Io(_)) => path.exists(),
+    }
+}
+
 /// Check if an instance is already running for a vault.
+///
+/// Lock *presence* means nothing since D-4 (empty lock files persist);
+/// only a currently-held OS lock counts, probed via [`lock_is_held`].
 pub fn is_instance_running(identity: &VaultIdentity) -> bool {
     // Check UUID lock (vault-local identity root).
-    if AdvisoryLock::exists(&crate::identity::uuid_lock_path(
+    if lock_is_held(&crate::identity::uuid_lock_path(
         &identity.root,
         identity.uuid,
     )) {
@@ -346,7 +287,7 @@ pub fn is_instance_running(identity: &VaultIdentity) -> bool {
     }
 
     // Check root guard (vault-local identity root).
-    if AdvisoryLock::exists(&crate::identity::root_guard_path(
+    if lock_is_held(&crate::identity::root_guard_path(
         &identity.root,
         &identity.root_key,
     )) {
@@ -362,26 +303,19 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn test_advisory_lock_acquire() {
+    fn lock_probe_reflects_held_and_released() {
         let dir = tempdir().unwrap();
         let lock_path = dir.path().join("test.lock");
 
-        // First acquisition should succeed
-        let lock = AdvisoryLock::acquire(&lock_path).unwrap();
-        assert!(lock_path.exists());
+        // Nothing held: probe is free (and creates the empty lock file).
+        assert!(!lock_is_held(&lock_path));
+        let lock = FileLock::try_acquire(&lock_path).unwrap();
+        assert!(lock_is_held(&lock_path), "held lock is reported held");
 
-        // Lock file should exist
-        assert!(AdvisoryLock::exists(&lock_path));
-
-        // Second acquisition should fail
-        let result = AdvisoryLock::acquire(&lock_path);
-        assert!(result.is_err());
-
-        // Drop the lock
         drop(lock);
-
-        // Lock file should be gone (on Unix) or at least released
-        // Note: On some systems, the file might persist briefly
+        // Released: probe free again; the empty file persists by design.
+        assert!(!lock_is_held(&lock_path));
+        assert!(lock_path.exists());
     }
 
     #[cfg(unix)]
@@ -396,9 +330,10 @@ mod tests {
         assert!(!socket.exists());
 
         let lock_path = dir.path().join("nested/instance.lock");
-        let lock = AdvisoryLock::acquire(&lock_path).unwrap();
-        lock.release();
-        assert!(!AdvisoryLock::exists(&lock_path));
+        let lock = FileLock::try_acquire(&lock_path).unwrap();
+        assert!(lock_is_held(&lock_path));
+        drop(lock);
+        assert!(!lock_is_held(&lock_path));
     }
 
     #[test]

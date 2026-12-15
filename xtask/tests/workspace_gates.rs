@@ -76,7 +76,10 @@ fn w02_gate_passes_clean_tree_and_rejects_destination_shell() {
     let temp = tempfile::tempdir().expect("temp dir");
     seed_w02_inputs(temp.path());
     let ui_src = temp.path().join("crates/flavite-ui/src");
-    fs::write(ui_src.join("app.rs"), "// clean shell\n").expect("clean app.rs");
+    // The god file `app.rs` was split into the `app/` module directory; the
+    // W02 gate searches that directory, so seed its mod.rs.
+    fs::create_dir_all(ui_src.join("app")).expect("app dir");
+    fs::write(ui_src.join("app/mod.rs"), "// clean shell\n").expect("clean app/mod.rs");
     fs::write(ui_src.join("workspace_shell.rs"), "// clean shell\n").expect("clean shell file");
     fs::write(
         temp.path().join("crates/flavite-workspace/Cargo.toml"),
@@ -93,7 +96,7 @@ fn w02_gate_passes_clean_tree_and_rejects_destination_shell() {
     fs::remove_file(ui_src.join("pane.rs")).expect("remove pane seed");
 
     // A demo target or legacy wordmark in the shell files fails the gate.
-    fs::write(ui_src.join("app.rs"), "// LATTICE branding\n").expect("seed LATTICE");
+    fs::write(ui_src.join("app/mod.rs"), "// LATTICE branding\n").expect("seed LATTICE");
     let rejected = run_gate(temp.path(), "W02");
     assert!(!rejected.status.success());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("demo\\.md|LATTICE"));

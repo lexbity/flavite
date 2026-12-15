@@ -94,25 +94,48 @@ pub fn load_or_create_key_at_vault(
     match std::fs::read(&path) {
         Ok(bytes) => {
             let raw: [u8; 32] = bytes.try_into().map_err(|_| KeyStoreError::Corrupt)?;
-            Ok(OperationKey { raw })
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match create_new_key(&path) {
-                Ok(key) => Ok(key),
-                Err(KeyStoreError::Io(message)) => {
-                    // The exclusive create raced another writer: reload the
-                    // winner's key if it is valid, else report the conflict.
-                    std::fs::read(&path)
-                        .ok()
-                        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-                        .map(|raw| OperationKey { raw })
-                        .ok_or(KeyStoreError::Conflict)
-                        .map_err(|_| KeyStoreError::Io(message))
+            if is_degenerate(&OperationKey { raw }) {
+                // An all-zero key can only be an artifact of the former
+                // Windows stub RNG (never a real key). Regenerate it
+                // atomically instead of trusting or propagating it: remove
+                // the degenerate file, then fall through to create_new.
+                // If a peer regenerates first, create_new's no-clobber
+                // race path reloads the winner's valid key.
+                match std::fs::remove_file(&path) {
+                    Ok(()) => create_or_reload(&path),
+                    Err(_) => match std::fs::read(&path) {
+                        Ok(bytes) => bytes
+                            .try_into()
+                            .ok()
+                            .filter(|raw: &[u8; 32]| !is_degenerate(&OperationKey { raw: *raw }))
+                            .map(|raw| OperationKey { raw })
+                            .ok_or(KeyStoreError::Conflict),
+                        Err(error) => Err(KeyStoreError::Io(error.to_string())),
+                    },
                 }
-                Err(error) => Err(error),
+            } else {
+                Ok(OperationKey { raw })
             }
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => create_or_reload(&path),
         Err(error) => Err(KeyStoreError::Io(error.to_string())),
+    }
+}
+
+/// Create the key no-clobber; if a peer won the create race, reload the
+/// winner's key when it is valid (right length, non-degenerate), else
+/// report the conflict carrying the original I/O error.
+fn create_or_reload(path: &Path) -> Result<OperationKey, KeyStoreError> {
+    match create_new_key(path) {
+        Ok(key) => Ok(key),
+        Err(KeyStoreError::Io(message)) => std::fs::read(path)
+            .ok()
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            .filter(|raw| !raw.iter().all(|byte| *byte == 0))
+            .map(|raw| OperationKey { raw })
+            .ok_or(KeyStoreError::Conflict)
+            .map_err(|_| KeyStoreError::Io(message)),
+        Err(error) => Err(error),
     }
 }
 
@@ -121,6 +144,9 @@ pub fn load_or_create_key_at_vault(
 /// is private (0600 where meaningful).
 fn create_new_key(path: &Path) -> Result<OperationKey, KeyStoreError> {
     use std::io::Write;
+    // Generate BEFORE creating the file: an RNG failure must never leave a
+    // created-but-empty (corrupt) key file behind.
+    let raw = rand_bytes()?;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -131,7 +157,6 @@ fn create_new_key(path: &Path) -> Result<OperationKey, KeyStoreError> {
     let mut file = options
         .open(path)
         .map_err(|e| KeyStoreError::Io(e.to_string()))?;
-    let raw: [u8; 32] = rand_bytes();
     file.write_all(&raw)
         .map_err(|e| KeyStoreError::Io(e.to_string()))?;
     file.sync_all()
@@ -150,31 +175,16 @@ fn create_new_key(path: &Path) -> Result<OperationKey, KeyStoreError> {
     Ok(OperationKey { raw })
 }
 
-/// 256 random bits from the OS CSPRNG.
-fn rand_bytes() -> [u8; 32] {
+/// 256 random bits from the OS CSPRNG (`getrandom`: `/dev/urandom` /
+/// `getrandom(2)` on Unix, BCryptGenRandom on Windows).
+///
+/// Failure is a typed `Io` error — never a panic, never zero bytes
+/// (the former hand-rolled branches could silently produce zeros on
+/// Windows; spec Slice 2, FR-11).
+fn rand_bytes() -> Result<[u8; 32], KeyStoreError> {
     let mut bytes = [0u8; 32];
-    getrandom_fill(&mut bytes);
-    bytes
-}
-
-#[cfg(not(target_os = "windows"))]
-fn getrandom_fill(bytes: &mut [u8]) {
-    // /dev/urandom read; bounded and never panics on failure (the OS
-    // provides the file on every supported platform).
-    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
-        use std::io::Read;
-        let _ = file.read_exact(bytes);
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn getrandom_fill(bytes: &mut [u8]) {
-    // Best-effort: on Windows use the system RNG via std (no external
-    // dependency). If unavailable the key is zeros — never accepted: the
-    // caller refuses applicable plans on zero keys.
-    // (Windows is out of the supported matrix for retained replacement;
-    // this path is kept compiling and honest.)
-    let _ = bytes;
+    getrandom::fill(&mut bytes).map_err(|error| KeyStoreError::Io(error.to_string()))?;
+    Ok(bytes)
 }
 
 /// Whether a key is degenerate (all zeros — never usable).
@@ -220,6 +230,23 @@ mod tests {
             load_or_create_key_at_vault(&vault_root, &vault),
             Err(KeyStoreError::Corrupt)
         ));
+        let _ = std::fs::remove_dir_all(&vault_root);
+    }
+
+    #[test]
+    fn zero_key_on_disk_is_regenerated_never_trusted() {
+        let vault_root =
+            std::env::temp_dir().join(format!("flavite-opkey-zero-{}", uuid::Uuid::now_v7()));
+        let vault = uuid::Uuid::now_v7();
+        let key_dir_path = key_dir(&vault_root, &vault);
+        std::fs::create_dir_all(&key_dir_path).unwrap();
+        // Exactly what the former Windows stub RNG persisted.
+        std::fs::write(key_dir_path.join(KEY_FILE), [0u8; 32]).unwrap();
+
+        let key = load_or_create_key_at_vault(&vault_root, &vault).expect("regenerates");
+        assert!(!is_degenerate(&key));
+        let again = load_or_create_key_at_vault(&vault_root, &vault).expect("loads regenerated");
+        assert_eq!(key.raw, again.raw, "regenerated key persists");
         let _ = std::fs::remove_dir_all(&vault_root);
     }
 

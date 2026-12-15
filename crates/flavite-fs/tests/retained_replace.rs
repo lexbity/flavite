@@ -235,6 +235,40 @@ fn crash_before_parent_dir_sync_leaves_new_complete_bytes_and_displaced() {
     }
 }
 
+/// D-5 policy on the retained-replacement path: an `FsyncUnsupported`
+/// fault at the parent-dir sync *after* the exchange downgrades and the
+/// operation succeeds — the displaced object is read and verified, never
+/// lost to a post-commit error. (Crash-kind faults at the same boundary
+/// still fail, see `crash_before_parent_dir_sync_*` above.)
+#[test]
+fn dirsync_unsupported_after_exchange_downgrades_and_succeeds() {
+    let (mem, target) = setup("a.md", b"prior");
+    let script = FaultScript::new().fault_at(
+        "fsync_dir",
+        1,
+        FaultBoundary::Before,
+        FaultKind::FsyncUnsupported,
+    );
+    let fs = FaultFs::new_mem(mem, script);
+    let outcome = fs
+        .replace_preserving_displaced(&replace_request(target.clone(), Some(b"prior"), b"after"))
+        .expect("dirsync unsupported must downgrade, not fail after exchange");
+    let RetainedReplaceOutcome::Replaced {
+        displaced,
+        displaced_matches_base,
+    } = outcome
+    else {
+        panic!("expected Replaced");
+    };
+    assert!(displaced_matches_base);
+    assert_eq!(fs.read_if_exists(&target).unwrap().unwrap(), b"after");
+    assert_eq!(
+        fs.read_if_exists(&displaced.path).unwrap().unwrap(),
+        b"prior",
+        "displaced object retained despite the downgrade"
+    );
+}
+
 #[test]
 fn whole_operation_fault_at_boundary_fails_without_effect() {
     let (fs, target) = setup("a.md", b"prior");

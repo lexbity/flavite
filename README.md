@@ -13,6 +13,8 @@ them, and explore the resulting knowledge graph — all in one movable,
 split-pane layout. Notes are plain files; Flavite never replaces your editor
 or your vault.
 
+![Flavite workspace: two notes side by side with the knowledge graph](docs/screenshots/workspace-split.png)
+
 ## Features
 
 - **Movable tab workspace** — drag, split, merge, maximize, and reopen tabs

@@ -361,6 +361,11 @@
       "kind": "normal"
     },
     {
+      "from": "flavite-fs",
+      "to": "tracing",
+      "kind": "normal"
+    },
+    {
       "from": "flavite-graph",
       "to": "flavite-graph-protocol",
       "kind": "normal"

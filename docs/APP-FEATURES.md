@@ -30,9 +30,13 @@ editor operation — one undo node, one notification, one selection-version
 bump. Every mutation crosses the Session single-writer path; there is no
 second buffer, no second undo tree, and no second matching engine.
 
+![Three carets in one note, typing applied across the selection set](/screenshots/multi-cursor.png)
+
 ---
 
 ## Context Mode
+
+![Context Mode COMMAND toolbar (Select, Go, Transform, Lines) above the editor](/screenshots/context-mode.png)
 
 Context Mode is an optional selection-first command layer attached to one
 editor view. Its horizontal toolbar sits inside the note pane, immediately
@@ -306,6 +310,8 @@ Both commands operate **document-wide** on the current frozen revision and
 | `editor.select_matches` | selects every match of the query (literal or regex, case-sensitive optional). |
 | `editor.split_selection` | the Kakoune `S` complement: selects the gaps *between* matches, document-wide (leading/trailing gaps included only when nonempty). |
 | `editor.keep_matching` | filters the *existing* selection set: with `keep`, only selections containing at least one match survive; without it, matching selections are dropped. Refused whole if the filter would empty the set. |
+
+![Select-matches preview: four matches outlined before applying](/screenshots/select-matches.png)
 
 Both are available from the **Select** menu and the command palette. From
 the menu, the command opens an owned query row in the note pane with

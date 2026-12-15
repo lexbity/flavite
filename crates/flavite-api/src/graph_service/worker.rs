@@ -148,22 +148,15 @@ pub(super) fn read_vault_uuid(conn: &Connection) -> Result<Option<String>, Strin
     .map_err(|error| format!("cannot read graph index identity: {error}"))
 }
 
-/// The database file's identity on disk (inode on unix; a constant 0 —
-/// i.e. uuid-only revalidation — elsewhere). Errors when the file is gone:
-/// a vanished database is exactly the stale-handle case FR-6 names.
+/// The database file's native identity on disk (inode on unix, the
+/// `GetFileInformationByHandle` file index on Windows — via
+/// `OsFs::file_identity`, spec debt B-13; previously a constant 0 off-unix,
+/// i.e. uuid-only revalidation). Errors when the file is gone: a vanished
+/// database is exactly the stale-handle case FR-6 names.
 pub(super) fn db_file_identity(db_path: &Path) -> Result<u64, String> {
-    let metadata =
-        std::fs::metadata(db_path).map_err(|error| format!("cannot stat graph index: {error}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Ok(metadata.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        drop(metadata);
-        Ok(0)
-    }
+    let (_, native_id) = flavite_fs::OsFs::file_identity(db_path)
+        .map_err(|error| format!("cannot stat graph index: {error}"))?;
+    Ok(native_id)
 }
 
 /// Trailing-edge debounce policy for buffer wakes (RFC-0005 §4.4, S6).

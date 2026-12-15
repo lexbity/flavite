@@ -59,6 +59,14 @@ pub enum FsError {
 
     #[error("retained replacement staging protocol violated: {0}")]
     RetainedReplace(String),
+
+    /// The destination is open in another process without delete sharing
+    /// (Windows `ERROR_ACCESS_DENIED`/`ERROR_SHARING_VIOLATION` on replace).
+    /// Unix rename-over has no equivalent failure. Callers surface this as
+    /// a typed "file is in use" condition — never spin-retry silently
+    /// (windows-support spec D-9).
+    #[error("file is in use by another process: {}", .0.display())]
+    SharingViolation(PathBuf),
 }
 
 /// Convenience `Result` alias for `Fs` operations.
@@ -224,10 +232,13 @@ pub trait Fs: Send + Sync {
     /// takes the *source's* inode, so its mode and mtime travel with the
     /// content; readers see old or new bytes, never partial. If `to` is a
     /// symlink, the link itself is replaced (S3-2 scenario 2), which is why
-    /// callers MUST [`Fs::resolve_symlink`] first (D6). Windows (source
-    /// verified, pending manual run): `ReplaceFileW` when the destination
-    /// exists, falling back to `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`
+    /// callers MUST [`Fs::resolve_symlink`] first (D6). Windows (implemented
+    /// per spec D-9; sharing semantics pending Slice 8 evidence):
+    /// `ReplaceFileW` when the destination exists, falling back to
+    /// `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`
     /// when it does not — `ReplaceFileW` alone fails over a missing target.
+    /// A destination held open without delete sharing surfaces as
+    /// [`FsError::SharingViolation`], never a silent retry loop.
     fn rename_replace(&self, from: &Path, to: &Path) -> Result<()>;
 
     /// Atomically rename `from` to `to`, failing if `to` already exists.
@@ -256,10 +267,13 @@ pub trait Fs: Send + Sync {
     /// Persist directory entries (name creation/replacement/removal) to stable storage.
     ///
     /// Unix: `fsync` on an opened directory descriptor (measured on Linux for
-    /// tmpfs and ext4). Windows: best-effort — `FlushFileBuffers` cannot flush
-    /// a directory handle, so implementations return
+    /// tmpfs and ext4). Windows: best-effort — `OsFs` opens the directory
+    /// (`FILE_FLAG_BACKUP_SEMANTICS`) and attempts `FlushFileBuffers`; the
+    /// S3-2 probe evidence records this failing on real NTFS
+    /// (`ERROR_ACCESS_DENIED`), in which case implementations return
     /// [`FsError::FsyncUnsupported`] and callers fall back to the weaker
-    /// documented durability mode (§4.9).
+    /// documented durability mode (§4.9; windows-support spec D-5). A flush
+    /// failure MUST NOT be reported as success.
     fn fsync_dir(&self, path: &Path) -> Result<()>;
 
     // --- Retained replacement (RFC-0006 D-10/§6.5) ---
@@ -313,6 +327,32 @@ pub trait Fs: Send + Sync {
         request: &RetainedReplaceRequest,
     ) -> Result<RetainedReplaceOutcome> {
         retained_replace(self, request)
+    }
+}
+
+/// Directory-sync for the save path (windows-support spec D-5): a
+/// [`FsError::FsyncUnsupported`] from `fsync_dir` is a *downgrade*, not a
+/// failure — the rename/exchange it follows has already committed, so
+/// failing here would report error-after-commit. It emits the structured
+/// `durability_downgraded` tracing event and succeeds. Every other error
+/// (including `FsyncFailed`-class faults and `NotFound`) propagates.
+/// `fsync_file` errors remain fatal everywhere; this helper is only for
+/// directory syncs on the save path.
+pub(crate) fn fsync_dir_advisory<F: Fs + ?Sized>(fs: &F, dir: &Path) -> Result<()> {
+    match fs.fsync_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(FsError::FsyncUnsupported(_)) => {
+            tracing::warn!(
+                target: "flavite.fs",
+                event = "durability_downgraded",
+                op = "fsync_dir",
+                dir = %dir.display(),
+                "directory sync unsupported on this platform/filesystem; \
+                 name durability rests on the filesystem metadata journal (weaker tier)"
+            );
+            Ok(())
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -392,7 +432,7 @@ pub(crate) fn retained_replace<F: Fs + ?Sized>(
             cleanup();
             return Err(error);
         }
-        fs.fsync_dir(parent)?;
+        fsync_dir_advisory(fs, parent)?;
         let _ = fs.remove(&staging);
         return Ok(RetainedReplaceOutcome::Created);
     };
@@ -424,8 +464,8 @@ pub(crate) fn retained_replace<F: Fs + ?Sized>(
     // names durable, D-10/§6.5) before the displaced bytes are read —
     // the displaced bytes must NEVER be deleted here.
     fs.fsync_file(&staged)?;
-    fs.fsync_dir(parent)?;
-    fs.fsync_dir(&staging)?;
+    fsync_dir_advisory(fs, parent)?;
+    fsync_dir_advisory(fs, &staging)?;
 
     // 4. Verify the retained displaced object against the expected base.
     let displaced_bytes = match fs.read_if_exists(&staged) {

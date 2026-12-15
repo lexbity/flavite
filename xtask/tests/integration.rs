@@ -173,6 +173,41 @@ fn arch_check_fails_on_layering_violation() {
     cleanup(&tmp);
 }
 
+#[test]
+fn arch_check_fails_on_windows_sys_placement_violation() {
+    // Spec Slice 2 (D-4): a direct windows-sys dep outside the allowlist
+    // (flavite-fs, xtask) must fail even when target-gated to Windows.
+    let tmp = fixture_workspace();
+    let ws_dir = tmp.join("external/windows-sys");
+    fs::create_dir_all(&ws_dir).unwrap();
+    fs::write(
+        ws_dir.join("Cargo.toml"),
+        "[package]\nname = \"windows-sys\"\nversion = \"0.60.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(ws_dir.join("src")).unwrap();
+    fs::write(ws_dir.join("src/lib.rs"), "#![no_std]\n").unwrap();
+    let alpha_manifest = tmp.join("crates/alpha/Cargo.toml");
+    let content = fs::read_to_string(&alpha_manifest).unwrap();
+    let content = format!(
+        "{content}\n[target.'cfg(windows)'.dependencies]\nwindows-sys = {{ path = \"../../external/windows-sys\" }}\n"
+    );
+    fs::write(&alpha_manifest, content).unwrap();
+
+    xtask::arch::generate(&tmp).expect("arch gen failed");
+
+    let report = xtask::arch::check(&tmp).expect("arch check should run");
+    assert!(
+        report
+            .layering_violations
+            .iter()
+            .any(|v| v.contains("windows-sys placement") && v.contains("alpha")),
+        "violation should name the placement rule and crate alpha: {:?}",
+        report.layering_violations
+    );
+    cleanup(&tmp);
+}
+
 // ---------------------------------------------------------------------------
 // Negative tests (AC-28): drift detection
 // ---------------------------------------------------------------------------

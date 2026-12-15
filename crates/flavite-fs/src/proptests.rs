@@ -409,6 +409,15 @@ mod fault_invariants {
                     // PowerLoss retains only durable state.
                     // The file content survives only if BOTH the file content and
                     // the directory entry were fsync'd.
+                    //
+                    // NOTE (spec D-5): this predicate intentionally stays
+                    // `fsync_file && fsync_dir`. It models MemFs primitive
+                    // durability (MemFs is defined with full-fsync
+                    // semantics), not the save-path *policy*: the advisory
+                    // dir-sync downgrade for unsupported platforms is
+                    // policy in `fsync_dir_advisory` and is covered by
+                    // behavioral tests (atomic_tests /
+                    // retained_replace), not by weakening this model.
                     let expected = fsync_file && fsync_dir;
                     prop_assert_eq!(
                         content_ok, expected,

@@ -198,8 +198,19 @@ mod tests {
     #[test]
     fn non_utf8_components_never_match_nonempty_patterns() {
         use std::ffi::OsString;
-        use std::os::unix::ffi::OsStringExt;
-        let binding = OsString::from_vec(vec![0xff, 0xfe]);
+        // A component whose bytes are not valid text for the platform:
+        // raw 0xff/0xfe bytes on Unix, a lone-surrogate WTF-16 unit on
+        // Windows (spec Slice 1, B-14 — same property, platform-native
+        // construction; never silently dropped on either).
+        #[cfg(unix)]
+        let binding = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![0xff, 0xfe])
+        };
+        #[cfg(windows)]
+        let binding = OsString::from_wide(&[0xD800, 0x0041]);
+        #[cfg(not(any(unix, windows)))]
+        let binding = OsString::from("raw");
         let raw = Path::new(&binding);
         assert!(!matches("*.tmp", raw));
         assert!(!matches("*.tmp", &Path::new("a").join(raw)));

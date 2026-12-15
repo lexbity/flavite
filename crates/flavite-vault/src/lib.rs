@@ -55,9 +55,7 @@ pub use identity::{
     IdentityError, IdentityManager, IdentityResult, RegistryEntry, compute_root_key,
     ensure_flavite_dir,
 };
-pub use instance::{
-    AdvisoryLock, FocusIpc, InstanceError, InstanceManager, InstanceResult, is_instance_running,
-};
+pub use instance::{FocusIpc, InstanceError, InstanceManager, InstanceResult, is_instance_running};
 pub use journal::executor::{FilePatch, JournalExecutor, RecoveryReport};
 pub use journal::manifest::{
     JournalManifest, MANIFEST_VERSION, TransactionItem, TransactionItemKind, TransactionItemState,

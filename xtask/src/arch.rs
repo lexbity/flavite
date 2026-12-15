@@ -532,8 +532,12 @@ pub fn check(workspace_root: &Path) -> Result<CheckReport> {
     }
 
     // Check 3: Layering — transitive closure over the full metadata graph
-    // of every checked crate must not contain forbidden crates.
-    let layering_violations = check_layering(&metadata, &crates_toml);
+    // of every checked crate must not contain forbidden crates. The
+    // windows-sys placement rule (spec Slice 2, D-4) rides along as
+    // layering violations: direct windows-sys deps are confined to the
+    // fs-primitive/process/shell crates that legitimately call Win32.
+    let mut layering_violations = check_layering(&metadata, &crates_toml);
+    layering_violations.extend(check_windows_sys_placement(&metadata));
 
     Ok(CheckReport {
         drift,
@@ -573,6 +577,36 @@ fn forbidden_match<'a>(name: &str, patterns: &'a [String]) -> Option<&'a str> {
         };
         matched.then_some(pattern.as_str())
     })
+}
+
+/// Crates allowed a direct `windows-sys` dependency (windows-support
+/// spec D-4): filesystem-domain primitives live in `flavite-fs`; `xtask`
+/// is exempt tooling whose probes call Win32 directly. Slices 5/6 add
+/// `flavite-vault` (Job Objects/named pipes) and `flavite-ui`
+/// (ShellExecuteW) here in their own changes — the allowlist only ever
+/// grows by reviewed slice, never silently.
+const WINDOWS_SYS_ALLOWED: &[&str] = &["flavite-fs", "xtask"];
+
+/// Direct `windows-sys` dependencies of workspace crates must stay inside
+/// [`WINDOWS_SYS_ALLOWED`]. Any kind counts (normal/build/dev): the point
+/// is that Win32 calls are confined to named, reviewed homes.
+fn check_windows_sys_placement(metadata: &CargoMetadata) -> Vec<String> {
+    let workspace = workspace_member_names(metadata);
+    let mut violations = Vec::new();
+    for pkg in &metadata.packages {
+        if !workspace.contains(&pkg.name) || WINDOWS_SYS_ALLOWED.contains(&pkg.name.as_str()) {
+            continue;
+        }
+        if pkg.dependencies.iter().any(|dep| dep.name == "windows-sys") {
+            violations.push(format!(
+                "windows-sys placement: {} declares windows-sys directly (allowed: {})",
+                pkg.name,
+                WINDOWS_SYS_ALLOWED.join(", ")
+            ));
+        }
+    }
+    violations.sort();
+    violations
 }
 
 fn check_layering(metadata: &CargoMetadata, crates_toml: &CratesToml) -> Vec<String> {

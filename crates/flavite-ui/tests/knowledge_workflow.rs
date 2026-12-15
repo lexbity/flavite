@@ -454,6 +454,13 @@ fn w12_crash_child_seeds_and_parks() {
     }
 }
 
+// Unix-only: the parent asserts the child died by SIGKILL (signal 9 via
+// `ExitStatusExt`), which has no Windows equivalent — `child.kill()` there
+// is TerminateProcess with no signal to assert. The Windows behavioral
+// equivalent belongs to the windows-latest evidence leg (spec Slice 1/8,
+// B-14). The child half above stays ungated: without the env var it is a
+// no-op pass on every platform.
+#[cfg(unix)]
 #[test]
 fn crash_recovery_matches_the_recovered_note_in_the_workspace() {
     use std::os::unix::process::ExitStatusExt;

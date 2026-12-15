@@ -120,8 +120,9 @@ fn test_cleanup_orphan_temps() {
     let normal = dir.join("normal.txt");
     fs.write_new(&normal, b"normal").unwrap();
 
-    let count = cleanup_orphan_temps(&fs, dir).unwrap();
-    assert_eq!(count, 2);
+    let report = cleanup_orphan_temps(&fs, dir).unwrap();
+    assert_eq!(report.removed, 2);
+    assert_eq!(report.skipped_shared, 0);
 
     // Verify orphans are gone
     assert!(fs.read_if_exists(&orphan1).unwrap().is_none());
@@ -138,6 +139,45 @@ fn test_cleanup_orphan_temps_no_orphans() {
 
     fs.create_dir_all(dir).unwrap();
 
-    let count = cleanup_orphan_temps(&fs, dir).unwrap();
-    assert_eq!(count, 0);
+    let report = cleanup_orphan_temps(&fs, dir).unwrap();
+    assert_eq!(report.removed, 0);
+    assert_eq!(report.skipped_shared, 0);
+}
+
+/// D-5 policy: `FsyncUnsupported` from the *directory* sync after the
+/// rename has committed must downgrade (succeed), never fail the save
+/// after commit. `FsyncFailed` from the same call still fails — only the
+/// unsupported tier is advisory.
+#[cfg(feature = "fault")]
+#[test]
+fn atomic_write_dirsync_unsupported_downgrades_but_failure_fails() {
+    use flavite_fs::{FaultBoundary, FaultFs, FaultKind, FaultScript, FsError};
+
+    for (kind, expect_ok) in [
+        (FaultKind::FsyncUnsupported, true),
+        (FaultKind::FsyncFails, false),
+    ] {
+        let mem = MemFs::new();
+        mem.create_dir_all(Path::new("/test")).unwrap();
+        let path = Path::new("/test/file.md");
+        mem.write_new(path, b"initial").unwrap();
+        // fsync_dir occurrence #1 through the wrapper is atomic_write's
+        // post-rename directory sync (setup used the unwrapped MemFs).
+        let script = FaultScript::new().fault_at("fsync_dir", 1, FaultBoundary::Before, kind);
+        let fs = FaultFs::new_mem(mem, script);
+        let result = atomic_write(&fs, path, b"updated");
+        if expect_ok {
+            result.unwrap_or_else(|e| panic!("{kind:?} must downgrade, got {e:?}"));
+            assert_eq!(
+                fs.read_if_exists(path).unwrap(),
+                Some(b"updated".to_vec()),
+                "downgraded save still commits the new bytes"
+            );
+        } else {
+            assert!(
+                matches!(result, Err(FsError::FsyncFailed(_))),
+                "fsync failure must remain fatal, got {result:?}"
+            );
+        }
+    }
 }

@@ -1,42 +1,36 @@
-//! Coverage for single-instance advisory locks and focus IPC (instance.rs):
-//! exclusive create, release/drop, server↔client FOCUS roundtrip, no-
-//! instance refusal, and instance-running detection.
+//! Coverage for single-instance detection and focus IPC (instance.rs):
+//! OS-held lock exclusion (primitive behavior itself is covered in
+//! flavite-fs `lock_tests`), server↔client FOCUS roundtrip, no-instance
+//! refusal, and instance-running detection.
 
-use flavite_vault::instance::{
-    AdvisoryLock, FocusIpc, InstanceError, InstanceManager, is_instance_running,
-};
+use flavite_fs::{FileLock, LockError};
+use flavite_vault::identity::uuid_lock_path;
+use flavite_vault::instance::{FocusIpc, InstanceManager, is_instance_running};
 use flavite_vault::types::VaultIdentity;
 
 #[test]
-fn advisory_lock_is_exclusive_and_release_removes_it() {
+fn held_uuid_lock_makes_instance_running_and_drop_releases() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("locks/vault.lock");
-    assert!(!AdvisoryLock::exists(&path));
+    let identity = VaultIdentity::new(
+        uuid::Uuid::new_v4(),
+        dir.path().to_path_buf(),
+        vec![1, 2, 3],
+    );
+    let path = uuid_lock_path(&identity.root, identity.uuid);
+    assert!(!is_instance_running(&identity));
 
-    let lock = AdvisoryLock::acquire(&path).expect("first acquire");
-    assert!(AdvisoryLock::exists(&path));
-    let second = AdvisoryLock::acquire(&path);
-    match second {
-        Err(InstanceError::AlreadyLocked) => {}
-        Err(InstanceError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        other => panic!("expected a lock conflict, got {other:?}"),
-    }
+    let lock = FileLock::try_acquire(&path).expect("first acquire");
+    assert!(is_instance_running(&identity), "held lock ⇒ running");
+    assert!(matches!(
+        FileLock::try_acquire(&path),
+        Err(LockError::AlreadyLocked)
+    ));
 
-    lock.release();
-    assert!(!AdvisoryLock::exists(&path));
-    // A fresh acquire works after release.
-    let _relock = AdvisoryLock::acquire(&path).expect("re-acquire");
-}
-
-#[test]
-fn advisory_lock_drop_releases_the_lock_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("drop.lock");
-    {
-        let _lock = AdvisoryLock::acquire(&path).expect("acquire");
-        assert!(AdvisoryLock::exists(&path));
-    }
-    assert!(!AdvisoryLock::exists(&path), "drop removes the lock file");
+    drop(lock);
+    assert!(
+        !is_instance_running(&identity),
+        "released lock ⇒ not running (empty file persists, by design)"
+    );
 }
 
 #[test]
@@ -99,6 +93,6 @@ fn instance_manager_focus_and_running_detection() {
 
     // The uuid lock alone reports an instance as running.
     let uuid_lock = flavite_vault::identity::uuid_lock_path(&identity.root, identity.uuid);
-    let _lock = AdvisoryLock::acquire(&uuid_lock).expect("uuid lock");
+    let _lock = FileLock::try_acquire(&uuid_lock).expect("uuid lock");
     assert!(is_instance_running(&identity));
 }

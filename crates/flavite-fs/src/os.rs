@@ -9,6 +9,13 @@ use std::path::{Path, PathBuf};
 use crate::fs::{DirEntry, Fs, FsError, Metadata, Result};
 use crate::path::validate_vault_relative;
 
+/// Windows primitives (file identity, directory flush). The only
+/// `unsafe_code` in the crate lives behind this module; see `os_win.rs`.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+#[path = "os_win.rs"]
+mod win32;
+
 /// The real filesystem implementation.
 #[derive(Debug, Default)]
 pub struct OsFs;
@@ -28,21 +35,62 @@ impl OsFs {
         }
     }
 
-    /// Native `(volume_id, native_id)` identity from an already-fetched
-    /// stat, so callers never stat the same path twice.
-    fn native_identity(metadata: &std::fs::Metadata) -> (u64, u64) {
+    /// Native `(volume_id, native_id)` identity.
+    ///
+    /// Unix derives both halves from the already-fetched stat, so callers
+    /// never stat the same path twice. Windows has no stable std API for
+    /// either half (`windows_by_handle` is unstable), so the identity is
+    /// read from a fresh handle via `win32::file_identity` (spec D-3);
+    /// `metadata` is unused there. Opening follows symlinks, matching the
+    /// contract that an alias reports its target's pair.
+    fn native_identity(metadata: &std::fs::Metadata, path: &Path) -> (u64, u64) {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
+            let _ = path;
             (metadata.dev(), metadata.ino())
         }
         #[cfg(windows)]
         {
-            use std::os::windows::fs::MetadataExt;
-            (
-                metadata.volume_serial_number().unwrap_or(0),
-                metadata.file_index().unwrap_or(0),
-            )
+            let _ = metadata;
+            win32::file_identity(path)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (metadata, path);
+            (0, 0)
+        }
+    }
+
+    /// The native `(volume_id, native_id)` identity of `path`, fallibly.
+    /// Symlinks are followed (plain `stat` semantics on Unix, `CreateFileW`
+    /// on Windows), matching the previous unix-only `ino()` read this
+    /// replaces — note this differs from `Fs::metadata`, which reports the
+    /// final component as itself.
+    ///
+    /// Errors when the path cannot be statted/opened (e.g. it vanished) —
+    /// callers such as the graph service treat that as the stale-handle
+    /// signal, exactly as the old unix-only `ino()` read did. On Windows
+    /// this is the real `GetFileInformationByHandle` pair (previously a
+    /// constant `0`; spec debt B-13).
+    pub fn file_identity(path: &Path) -> io::Result<(u64, u64)> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = std::fs::metadata(path)?;
+            Ok((metadata.dev(), metadata.ino()))
+        }
+        #[cfg(windows)]
+        {
+            win32::try_file_identity(path)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = path;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "native file identity unavailable on this platform",
+            ))
         }
     }
 }
@@ -251,7 +299,7 @@ impl Fs for OsFs {
         })?;
 
         let file_type = meta.file_type();
-        let (volume_id, native_id) = Self::native_identity(&meta);
+        let (volume_id, native_id) = Self::native_identity(&meta, path);
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -408,14 +456,23 @@ impl Fs for OsFs {
     }
 
     fn rename_replace(&self, from: &Path, to: &Path) -> Result<()> {
-        std::fs::rename(from, to).map_err(|e| {
-            if e.kind() == io::ErrorKind::NotFound {
-                FsError::NotFound(from.to_path_buf())
-            } else {
-                FsError::Io(format!("failed to rename: {}", e))
-            }
-        })?;
-        Ok(())
+        // Windows (spec D-9): ReplaceFileW → MoveFileExW contract with
+        // typed sharing-violation classification, in `os_win`.
+        #[cfg(windows)]
+        {
+            win32::rename_replace(from, to)
+        }
+        #[cfg(not(windows))]
+        {
+            std::fs::rename(from, to).map_err(|e| {
+                if e.kind() == io::ErrorKind::NotFound {
+                    FsError::NotFound(from.to_path_buf())
+                } else {
+                    FsError::Io(format!("failed to rename: {}", e))
+                }
+            })?;
+            Ok(())
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -479,13 +536,19 @@ impl Fs for OsFs {
             })?;
             dir.sync_all()
                 .map_err(|e| FsError::FsyncUnsupported(format!("dir fsync failed: {}", e)))?;
+            Ok(())
         }
+        // Windows: real flush attempt on a directory handle; any failure
+        // past a successful open is FsyncUnsupported (honest tier), never
+        // fake success (spec D-5 step 1).
         #[cfg(windows)]
         {
-            return Err(FsError::FsyncUnsupported(
-                "dir fsync not supported on Windows".into(),
-            ));
+            win32::fsync_dir(path)
         }
-        Ok(())
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = path;
+            Ok(())
+        }
     }
 }

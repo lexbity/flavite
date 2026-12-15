@@ -10,8 +10,8 @@
 
 use crate::types::VaultIdentity;
 use directories::ProjectDirs;
-use flavite_fs::Fs;
-use std::fs::{self, File};
+use flavite_fs::{FileLock, Fs, LockError};
+use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 use uuid::Uuid;
@@ -306,12 +306,14 @@ fn write_registry_entry_path(path: &Path, entry: &RegistryEntry) -> IdentityResu
 /// A guard for root ownership.
 ///
 /// This prevents multiple processes from operating on the same root path
-/// simultaneously.
+/// simultaneously. The lock is OS-held (`flock`/`LockFileEx` via
+/// [`FileLock`]): it excludes other open handles immediately, and process
+/// death — including a crash — releases it with no stale-lock recovery
+/// needed (windows-support spec D-4). The empty lock file persists.
 #[derive(Debug)]
 pub struct RootGuard {
     root_key: Vec<u8>,
-    path: PathBuf,
-    _lock: File,
+    _lock: FileLock,
 }
 
 impl RootGuard {
@@ -324,23 +326,20 @@ impl RootGuard {
     }
 
     fn acquire_at(root_key: Vec<u8>, path: PathBuf) -> IdentityResult<Self> {
-        // Create parent directories if needed
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(IdentityError::Io)?;
-        }
-
-        // Try to create the lock file with exclusive access
-        let lock = File::create(&path).map_err(|e| {
-            IdentityError::RootGuardFailed(format!(
-                "Failed to create root guard at {}: {}",
+        let lock = FileLock::try_acquire(&path).map_err(|error| match error {
+            LockError::AlreadyLocked => IdentityError::RootGuardFailed(format!(
+                "root guard already held by another process: {}",
+                path.display()
+            )),
+            LockError::Io(io) => IdentityError::RootGuardFailed(format!(
+                "Failed to acquire root guard at {}: {}",
                 path.display(),
-                e
-            ))
+                io
+            )),
         })?;
 
         Ok(Self {
             root_key,
-            path,
             _lock: lock,
         })
     }
@@ -350,46 +349,18 @@ impl RootGuard {
     pub fn root_key(&self) -> &[u8] {
         &self.root_key
     }
-
-    /// Release the guard (deletes the lock file).
-    pub fn release(&self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-impl Drop for RootGuard {
-    fn drop(&mut self) {
-        self.release();
-    }
 }
 
 /// A guard for UUID instance lock.
 ///
 /// This prevents multiple processes from operating on the same vault UUID
-/// simultaneously.
+/// simultaneously. OS-held via [`FileLock`] (spec D-4): a crashed holder's
+/// lock is released by the OS, so the FR-17 crash-recovery property needs
+/// no PID file, no staleness heuristic, and no steal race.
 #[derive(Debug)]
 pub struct UuidGuard {
     uuid: Uuid,
-    path: PathBuf,
-    _lock: File,
-}
-
-/// Whether an existing UUID lock file belongs to a dead process (FR-17:
-/// a crash must not lock the vault out of its own device state forever).
-/// The file carries the holder's PID; a PID that no longer exists (or is
-/// ourselves recycling after a crash) is stale and the lock is stolen.
-fn uuid_lock_is_stale(path: &std::path::Path) -> bool {
-    let Ok(contents) = std::fs::read_to_string(path) else {
-        return true; // unreadable lock file cannot prove a live holder
-    };
-    let holder = contents.trim().parse::<u32>().ok();
-    match holder {
-        Some(pid) if pid != std::process::id() => {
-            !std::path::Path::new(&format!("/proc/{pid}")).exists()
-        }
-        Some(_) => true, // our own PID: a leftover from an earlier crash
-        None => true,    // pre-PID lock files have no provable live holder
-    }
+    _lock: FileLock,
 }
 
 impl UuidGuard {
@@ -401,59 +372,24 @@ impl UuidGuard {
     }
 
     fn acquire_at(uuid: Uuid, path: PathBuf) -> IdentityResult<Self> {
-        // Create parent directories if needed
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(IdentityError::Io)?;
-        }
-
-        // Create/truncate the lock file and record the holder PID so a
-        // crashed process's lock is distinguishable from a live one.
-        let mut lock = File::create(&path).map_err(|e| {
-            IdentityError::UuidLockFailed(format!(
-                "Failed to create UUID lock at {}: {}",
+        let lock = FileLock::try_acquire(&path).map_err(|error| match error {
+            LockError::AlreadyLocked => IdentityError::UuidLockFailed(
+                "UUID lock already held by another process".to_string(),
+            ),
+            LockError::Io(io) => IdentityError::UuidLockFailed(format!(
+                "Failed to acquire UUID lock at {}: {}",
                 path.display(),
-                e
-            ))
-        })?;
-        use std::io::Write as _;
-        lock.write_all(std::process::id().to_string().as_bytes())
-            .map_err(|e| {
-                IdentityError::UuidLockFailed(format!(
-                    "Failed to write UUID lock at {}: {}",
-                    path.display(),
-                    e
-                ))
-            })?;
-        lock.sync_all().map_err(|e| {
-            IdentityError::UuidLockFailed(format!(
-                "Failed to sync UUID lock at {}: {}",
-                path.display(),
-                e
-            ))
+                io
+            )),
         })?;
 
-        Ok(Self {
-            uuid,
-            path,
-            _lock: lock,
-        })
+        Ok(Self { uuid, _lock: lock })
     }
 
     /// Get the UUID.
     #[must_use]
     pub fn uuid(&self) -> Uuid {
         self.uuid
-    }
-
-    /// Release the guard (deletes the lock file).
-    pub fn release(&self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-impl Drop for UuidGuard {
-    fn drop(&mut self) {
-        self.release();
     }
 }
 
@@ -524,16 +460,11 @@ impl IdentityManager {
             (None, None) => Uuid::now_v7(),
         };
 
-        // Step 5: Acquire UUID lock
+        // Step 5: Acquire UUID lock. The OS-held lock attempt IS the
+        // liveness check: held by anyone (including this process's other
+        // open handles) → AlreadyLocked → typed refusal; free (never held,
+        // released, or released by holder death) → acquired.
         let uuid_lock_path = uuid_lock_path_in(identity_root, uuid);
-
-        if uuid_lock_path.exists() && !uuid_lock_is_stale(&uuid_lock_path) {
-            // Another live process holds the lock.
-            return Err(IdentityError::UuidLockFailed(
-                "UUID lock already held by another process".to_string(),
-            ));
-        }
-
         let uuid_guard = UuidGuard::acquire_at(uuid, uuid_lock_path)?;
 
         // Step 6: Persist identity/binding
@@ -785,20 +716,12 @@ mod tests {
         write_vault_toml(locked_vault.path(), locked_uuid).unwrap();
         let root_key = compute_root_key(&fs, locked_vault.path()).unwrap();
         let lock = uuid_lock_path_in(&locked_identity, locked_uuid);
-        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
-        // A lock naming OUR pid is stale (a crashed earlier run of this
-        // process) and is recovered; a lock naming a live foreign pid is
-        // refused (FR-17 recovery vs. single-writer exclusion).
-        std::fs::write(&lock, std::process::id().to_string().as_bytes()).unwrap();
-        let recovered = IdentityManager::open_in_identity_dir(
-            &fs,
-            locked_vault.path().to_path_buf(),
-            &locked_identity,
-        )
-        .expect("stale lock is recovered");
-        drop(recovered);
-        // PID 1 always exists and is never us: a live foreign holder.
-        std::fs::write(&lock, b"1").unwrap();
+        // An OS-held UUID lock excludes a second opener (single-writer);
+        // dropping the holder admits the next opener — crash recovery is
+        // the OS releasing the lock at process death, no PID/staleness
+        // machinery (spec D-4; behaviorally supersedes the old PID-file
+        // stale/foreign cases).
+        let holder = UuidGuard::acquire_at(locked_uuid, lock).expect("hold uuid lock");
         assert!(matches!(
             IdentityManager::open_in_identity_dir(
                 &fs,
@@ -807,6 +730,21 @@ mod tests {
             ),
             Err(IdentityError::UuidLockFailed(_))
         ));
-        assert!(!root_guard_path_in(&locked_identity, &root_key).exists());
+        // The failed open unwound its root guard: it is reacquirable (the
+        // empty lock FILE persists now — only the held lock meant anything).
+        let _root = RootGuard::acquire_at(
+            root_key.clone(),
+            root_guard_path_in(&locked_identity, &root_key),
+        )
+        .expect("root guard released by failed open");
+        drop(_root);
+        drop(holder);
+        let recovered = IdentityManager::open_in_identity_dir(
+            &fs,
+            locked_vault.path().to_path_buf(),
+            &locked_identity,
+        )
+        .expect("lock free after holder drops");
+        drop(recovered);
     }
 }

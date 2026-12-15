@@ -178,7 +178,8 @@ fn wide_path(path: &Path) -> Vec<u16> {
 /// Close a Windows handle.
 #[cfg(windows)]
 unsafe fn close_handle(handle: windows_sys::Win32::Foundation::HANDLE) -> i32 {
-    windows_sys::Win32::Foundation::CloseHandle(handle)
+    // SAFETY: caller guarantees `handle` is a live owned Win32 handle.
+    unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) }
 }
 
 /// Detect whether `path` is a cloud placeholder ("dataless" file that is not

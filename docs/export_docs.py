@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -91,8 +92,7 @@ def convert_file(src: Path, out_root: Path, project_name: str) -> Path:
     content = strip_front_matter(content)
 
     title, content = extract_title(content, src.name)
-    folder, category_index = categorize(src.name)
-    weight = 10 + category_index * 5
+    folder, weight = categorize(src.name)
 
     front_matter = (
         "---\n"
@@ -121,13 +121,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("content/docs"),
-        help="Hugo content output directory (default: ./content/docs)",
+        default=Path("flavite-content/docs"),
+        help="flavite-content output directory (default: ./flavite-content/docs)",
     )
     parser.add_argument(
         "--project-name",
-        default=None,
-        help="project name used in titles (default: name of the source's parent directory)",
+        default="flavite",
+        help="project name used in titles (default: flavite)",
     )
     args = parser.parse_args(argv)
 
@@ -135,18 +135,39 @@ def main(argv: list[str] | None = None) -> int:
     if not source.is_dir():
         parser.error(f"source directory not found: {source}")
 
-    project_name = args.project_name or source.parent.name
+    project_name = args.project_name
 
     md_files = sorted(source.glob("*.md"))
     if not md_files:
         print(f"No .md files found in {source}", file=sys.stderr)
         return 1
 
+    exported = 0
     for src in md_files:
+        if src.name in EXCLUDE:
+            print(f"skipped (maintainer-internal)  {src.name}")
+            continue
+        if src.name not in PAGES:
+            print(f"warning: {src.name} not in PAGES map; exporting to "
+                  f"miscellaneous/ — add it to PAGES and to the site "
+                  f"importer's MAP", file=sys.stderr)
         dest = convert_file(src, args.output, project_name)
+        exported += 1
         print(f"{src} -> {dest}")
 
-    print(f"\nConverted {len(md_files)} file(s) into {args.output}/")
+    print(f"\nConverted {exported} file(s) into {args.output}/")
+
+    # Screenshots referenced as /screenshots/<name>.png from the docs are
+    # copied to <output>/../static/screenshots/ (the flavite-content static
+    # tree); the website importer copies them into the site's static/.
+    shots = source / "screenshots"
+    if shots.is_dir():
+        dest = args.output.parent / "static" / "screenshots"
+        dest.mkdir(parents=True, exist_ok=True)
+        for img in sorted(shots.iterdir()):
+            if img.is_file():
+                shutil.copy2(img, dest / img.name)
+                print(f"{img} -> {dest / img.name}")
     return 0
 
 

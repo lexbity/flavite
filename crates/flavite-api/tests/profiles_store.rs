@@ -122,6 +122,22 @@ fn store_rejects_unparseable_and_schema_newer() {
     assert!(store.list().unwrap().is_empty());
 }
 
+/// Create a file symlink; on Windows this needs Developer Mode or an
+/// elevated token, so failure there is reported (`false`) and the caller
+/// skips gracefully — never a panic (spec Slice 1, B-14).
+#[cfg(any(unix, windows))]
+fn try_symlink_file(target: &std::path::Path, link: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).unwrap();
+        true
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link).is_ok()
+    }
+}
+
 #[test]
 fn store_rejects_symlink_profile_path() {
     let temp_dir = tempdir().unwrap();
@@ -134,7 +150,11 @@ fn store_rejects_symlink_profile_path() {
     std_fs::remove_file(&file).unwrap();
     let outside = temp_dir.path().join("outside.toml");
     std_fs::write(&outside, b"schema = 2").unwrap();
-    std::os::unix::fs::symlink(&outside, &file).unwrap();
+    #[cfg(any(unix, windows))]
+    if !try_symlink_file(&outside, &file) {
+        eprintln!("skipping symlink refusal check: cannot create symlink here");
+        return;
+    }
 
     let result = store.delete(&id);
     assert!(matches!(result, Err(ProfilesStoreError::Protected { .. })));

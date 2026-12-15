@@ -50,7 +50,7 @@ case "$profile" in
         assert_absent 'enum Pane\b|Navigate\(Pane|Pane::NAV|Pane::Workspace|Pane::Editor|Pane::Read|Pane::Graph' \
             "$root/crates/flavite-ui/src"
         assert_absent 'demo\.md|LATTICE' \
-            "$root/crates/flavite-ui/src/app.rs" \
+            "$root/crates/flavite-ui/src/app" \
             "$root/crates/flavite-ui/src/workspace_shell.rs"
         # The workspace model stays IO-free and toolkit-free.
         assert_absent 'iced|rusqlite|flavite-api|flavite-fs|flavite-ui|flavite-graph([[:space:]=]|$)' \
@@ -63,8 +63,8 @@ case "$profile" in
             crates/flavite-workspace/src/input.rs \
             crates/flavite-buffer/src/positions.rs \
             crates/flavite-editor/src/surface.rs \
-            crates/flavite-editor/src/widget.rs \
-            crates/flavite-api/src/flavite.rs \
+            crates/flavite-editor/src/widget/mod.rs \
+            crates/flavite-api/src/flavite/mod.rs \
             crates/flavite-ui/src/operation.rs \
             crates/flavite-ui/src/host/documents.rs \
             crates/flavite-ui/src/views/note.rs \
@@ -72,7 +72,7 @@ case "$profile" in
             assert_nonempty "$root/$file"
         done
         assert_absent 'active_buffer|\.session\(\)|execute_session\(' \
-            "$root/crates/flavite-ui/src/app.rs" \
+            "$root/crates/flavite-ui/src/app" \
             "$root/crates/flavite-ui/src/host" \
             "$root/crates/flavite-ui/src/views" \
             "$root/crates/flavite-ui/src/operation.rs" \
@@ -82,9 +82,9 @@ case "$profile" in
         assert_absent 'state == "|state != "' \
             "$root/crates/flavite-ui/src/views" \
             "$root/crates/flavite-ui/src" \
-            "$root/crates/flavite-editor/src/widget.rs"
+            "$root/crates/flavite-editor/src/widget"
         assert_absent 'pub fn session\(|pub fn execute_session\(' \
-            "$root/crates/flavite-api/src/flavite.rs"
+            "$root/crates/flavite-api/src/flavite"
         ;;
     W04)
         # W03 gates remain additive; W04 adds the context-routing contract.
@@ -121,7 +121,7 @@ case "$profile" in
             assert_nonempty "$root/$file"
         done
         assert_absent 'link\.insert.*handle_edits|command_id: "link\.insert".*ops' \
-            "$root/crates/flavite-api/src/flavite.rs" \
+            "$root/crates/flavite-api/src/flavite" \
             "$root/crates/flavite-editor/src/surface.rs"
         assert_absent 'to_string_lossy\(\).*target|unwrap_or\(.*text\.len' \
             "$root/crates/flavite-ui/src/host/linking.rs" \
@@ -154,7 +154,7 @@ case "$profile" in
         bash "$0" W06 "$root"
         for file in \
             crates/flavite-graph/src/protocol.rs \
-            crates/flavite-api/src/graph_service.rs \
+            crates/flavite-api/src/graph_service/mod.rs \
             crates/flavite-ui/src/graph/canvas.rs \
             crates/flavite-ui/src/graph/events.rs \
             crates/flavite-ui/src/graph/geometry.rs \
@@ -239,12 +239,16 @@ case "$profile" in
     FINAL)
         # Run all completed profiles additively.
         bash "$0" W12 "$root"
-        # Production/demo cleanup gates
-        if [[ -f "$root/crates/flavite-ui/src/main.rs" || -f "$root/crates/flavite-ui/src/boot.rs" ]]; then
-            assert_absent 'demo\.md|LATTICE|prepare_demo_vault' \
-                "$root/crates/flavite-ui/src/main.rs" \
-                "$root/crates/flavite-ui/src/boot.rs"
-        fi
+        # Production/demo cleanup gates (per-file: the god files were split;
+        # boot now lives at app/boot.rs, main.rs is gone from flavite-ui)
+        for entry_file in \
+            "$root/crates/flavite-ui/src/main.rs" \
+            "$root/crates/flavite-ui/src/boot.rs" \
+            "$root/crates/flavite-ui/src/app/boot.rs"; do
+            if [[ -f "$entry_file" ]]; then
+                assert_absent 'demo\.md|LATTICE|prepare_demo_vault' "$entry_file"
+            fi
+        done
         # Check examples for demo patterns
         assert_absent 'demo\.md|LATTICE|prepare_demo_vault' \
             "$root/crates/flavite-ui/examples"

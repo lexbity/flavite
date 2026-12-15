@@ -141,6 +141,27 @@ pub struct DoctorReport {
     pub summary: DoctorSummary,
     /// Durable replacement operations under `.flavite/operations/replace`.
     pub operations: Vec<DoctorOperation>,
+    /// Directory-sync durability tier of the host filesystem (spec D-5):
+    /// `"full"` where `fsync_dir` persists name updates, or
+    /// `"metadata-journaled-windows"` on Windows, where directory flush is
+    /// best-effort and name durability rests on the NTFS metadata journal.
+    /// Additive JSON field (serde default for older reports).
+    #[serde(default = "default_durability_tier")]
+    pub durability_tier: String,
+}
+
+/// The host platform's directory-sync durability tier (see
+/// [`DoctorReport::durability_tier`]).
+fn durability_tier() -> &'static str {
+    if cfg!(windows) {
+        "metadata-journaled-windows"
+    } else {
+        "full"
+    }
+}
+
+fn default_durability_tier() -> String {
+    durability_tier().to_string()
 }
 
 impl DoctorReport {
@@ -154,6 +175,7 @@ impl DoctorReport {
             checks: Vec::new(),
             summary: DoctorSummary::default(),
             operations: Vec::new(),
+            durability_tier: default_durability_tier(),
         }
     }
 
@@ -1275,6 +1297,15 @@ mod tests {
         assert_eq!(report.summary.ok_count, 2);
         assert!(report.is_healthy());
         assert_eq!(report.status(), CheckStatus::Ok);
+        // Durability tier (spec D-5): platform-derived and serialized.
+        let expected_tier = if cfg!(windows) {
+            "metadata-journaled-windows"
+        } else {
+            "full"
+        };
+        assert_eq!(report.durability_tier, expected_tier);
+        let json = serde_json::to_value(&report).expect("report serializes");
+        assert_eq!(json["durability_tier"], expected_tier);
     }
 
     #[test]

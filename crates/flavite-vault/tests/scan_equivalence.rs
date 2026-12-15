@@ -12,6 +12,7 @@
 //! through a 1-thread pool, and through a 4-thread pool.
 
 use std::collections::HashSet;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
@@ -259,10 +260,18 @@ fn unicode_corpus() -> MemFs {
         let body = format!("# {name:?}\nlinks [[квант]] [[日本語]]\n");
         fs.write_new(&path, body.as_bytes()).expect("write");
     }
-    let mut raw_bytes: Vec<u8> = b"binance/".to_vec();
-    raw_bytes.extend_from_slice(&[0xf0, 0x9f, 0xa7, 0xbf]);
-    raw_bytes.extend_from_slice(b"-note.md");
-    let raw = PathBuf::from(std::ffi::OsString::from_vec(raw_bytes));
+    // The "raw bytes" corpus entry is U+1F9FF (🧿) in a filename: built
+    // from raw bytes on Unix, from the equivalent scalar on Windows where
+    // OsString has no byte view (spec Slice 1, B-14 — same corpus path).
+    #[cfg(unix)]
+    let raw = {
+        let mut raw_bytes: Vec<u8> = b"binance/".to_vec();
+        raw_bytes.extend_from_slice(&[0xf0, 0x9f, 0xa7, 0xbf]);
+        raw_bytes.extend_from_slice(b"-note.md");
+        PathBuf::from(std::ffi::OsString::from_vec(raw_bytes))
+    };
+    #[cfg(not(unix))]
+    let raw = PathBuf::from("binance/\u{1F9FF}-note.md");
     fs.create_dir_all(&root.join("binance")).expect("mkdir");
     fs.write_new(&root.join(raw), b"# raw bytes".as_slice())
         .expect("write raw name");

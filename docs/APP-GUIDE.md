@@ -217,6 +217,8 @@ command catalog, so all three stay in sync.
 Multiple tabs can show the **same note**: they share text and Undo history
 while keeping independent carets, selections, and scroll positions.
 
+![Split workspace: two notes edited side by side, graph in the third pane](/screenshots/workspace-split.png)
+
 ## Editing notes
 
 - Each note tab has a per-tab toolbar with the **Edit/Read toggle** (Mod+E)
@@ -239,6 +241,8 @@ while keeping independent carets, selections, and scroll positions.
   core session, guarded by revisions.
 
 ## Context Mode
+
+![Context Mode COMMAND toolbar above the editor, with the knowledge graph alongside](/screenshots/context-mode.png)
 
 Enter from the note header's **Context Mode** button, right-click inside the
 source editor, or use **Ctrl+Space** (macOS: **Ctrl+Shift+Space**). The toggle
@@ -320,6 +324,8 @@ context header that always states their source ("Following: <note>",
 Tools **follow** their source by identity — not widget position — and can be
 **pinned** to a fixed note (context.pin command) so they stop following.
 
+![Backlinks panel following the Editor architecture note, with Saved provenance on each occurrence](/screenshots/backlinks.png)
+
 ## Finding notes and content
 
 - **Quick switcher** (Mod+P): fuzzy open over the vault catalog. Enter opens;
@@ -333,6 +339,8 @@ Tools **follow** their source by identity — not widget position — and can be
 - Query syntax for the search view is the same expression language as the
   CLI: whitespace-separated terms AND together; structured terms (`tag:`,
   …) parse individually. See [QueryLanguage.md](QueryLanguage.md).
+
+![Vault search for tag:rust showing indexed results over saved content](/screenshots/vault-search.png)
 
 ## Note history
 
@@ -365,6 +373,8 @@ your notes), not just a list of links:
   across graph views, persisted in `<vault>/.flavite/graph.json`.
 - **Filters**: neighborhood depth, direction, attachments, unresolved,
   embeds, match-any, negate — with Apply / Clear / Undo.
+![Knowledge graph visualization with the Filters/Display/Layout panel open](/screenshots/knowledge-graph.png)
+
 - **List mode** (`graph.list`): the same graph as keyboard-navigable rows,
   with the same Open/Insert intents as the pointer, truncated with a
   notice past 50 rows.
@@ -411,6 +421,8 @@ font size, line width, reduced motion, and per-command **shortcut overrides**
 (capture the next keypress; collisions are caught; restore defaults per
 command). Preferences persist in the vault at
 `<vault>/.flavite/settings.toml`.
+
+![Settings: appearance, editor font/line width, keyboard layout, and burst hint](/screenshots/settings.png)
 
 ## Keyboard shortcuts (defaults)
 
