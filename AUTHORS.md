@@ -14,3 +14,4 @@ Prestin Liu
 
 - Beam (opencode)
 - "IceMan" (opencode)
+- Mecury 3 (inception - through Opencode)

@@ -14,7 +14,8 @@ deferred until the app supports them):
 |---|---|
 | `flavite_<ver>_<os>_<arch>.tar.gz` | All three binaries (`flavite`, `flavite-cli`, `flavite-text-search-worker`) + README/LICENSE. |
 | `flavite_<ver>_<arch>.deb` | Same binaries into `/usr/bin`, plus `flavite.desktop` and icons. |
-| `checksums.txt` | SHA-256 of all artifacts. |
+| `flavite_<ver>_linux_amd64.AppImage` | Single-file amd64 image with the same three binaries, desktop entry and icons. Assembled from the **published** tarball by the `release-appimage` job (goreleaser has no AppImage format) via [scripts/package-appimage.sh](../scripts/package-appimage.sh). amd64 only (goreleaser archive naming) — AppImageKit publishes no aarch64 appimagetool. |
+| `checksums.txt` | SHA-256 of all artifacts (the AppImage line is appended after it is uploaded). |
 | AUR source `PKGBUILD` | Generated into the release; pushed to the AUR manually (see below). |
 
 All three binaries must stay in the same directory: the regex search worker
@@ -76,7 +77,14 @@ Then:
 ```sh
 just release-check       # validate .goreleaser.yaml
 just release-snapshot    # full pipeline into dist/, nothing published
+just release-appimage "$(ls dist/flavite_*_amd64.tar.gz | head -n1)"
 ```
+
+The AppImage step needs **no extra host tools**: `scripts/package-appimage.sh`
+downloads a sha256-pinned `appimagetool` (cached under `target/appimage/tools/`)
+and runs it with `--appimage-extract-and-run`. To *launch* a built AppImage
+normally your desktop session needs `fuse2` (Arch: `pacman -S fuse2`);
+without it, run it with `--appimage-extract-and-run`.
 
 Inspect the results before tagging, e.g.:
 
@@ -96,6 +104,21 @@ cat dist/aur_sources/flavite/PKGBUILD   # generated AUR source package
   `.deb` contents and the AUR `package()` function. The icon is
   `packaging/icons/flavite.svg` (edit this; `flavite.png` is rendered from it
   with `rsvg-convert -w 256 -h 256`).
+- **AppImage** (`scripts/package-appimage.sh`): the binaries link no system
+  libraries at build time, but winit dlopens wayland/xkbcommon at runtime, so
+  the script explicitly bundles `libwayland-client.so.0`, `libwayland-cursor.so.0`,
+  `libwayland-egl.so.1`, `libxkbcommon.so.0` and `libxkbcommon-x11.so.0`
+  (linuxdeploy-style scanning cannot see dlopen'd libraries). Vulkan, EGL/GL
+  and the X11 stack stay host-provided on purpose — bundling a GL/Vulkan
+  loader without its ICDs is broken anyway, and the app falls back to the
+  canvas renderer when they are missing. Two consequences to keep in mind:
+  the bundled libs come from the release runner's distro (Ubuntu), so the
+  *Wayland* backend may require a newer glibc than the binaries themselves on
+  very old distributions (X11 is unaffected), and aarch64 AppImages are
+  future work (AppImageKit publishes no aarch64 `appimagetool`). The image's
+  `AppRun` dispatches all three binaries, so the CLI works without
+  extracting: `./flavite_<ver>_linux_amd64.AppImage --appimage-extract-and-run
+  flavite-cli doctor --path /some/vault`.
 - New platforms: add targets to `builds[].targets` in `.goreleaser.yaml` and,
   when supported, extend `nfpms.formats` (e.g. `rpm`, `archlinux` binary
   pkg) and the matching workflow runner matrix.

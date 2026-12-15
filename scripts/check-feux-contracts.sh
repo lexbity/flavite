@@ -441,7 +441,8 @@ run_feux0003_x01_gates() {
     # Text helpers moved to text.rs
     gate assert_present 'pub fn word_bounds' "$root/crates/flavite-edit-context/src/text.rs"
     gate assert_present 'pub fn selected_characters' "$root/crates/flavite-edit-context/src/text.rs"
-    gate assert_present 'pub fn clamp_grapheme_boundary' "$root/crates/flavite-edit-context/src/text.rs"
+    # clamp_grapheme_boundary's canonical home is the syntax text primitives.
+    gate assert_present 'pub fn clamp_grapheme_boundary' "$root/crates/flavite-syntax/src/text.rs"
     # Grammar still exists in X01, deleted in X02+
     # gate assert_nonempty "$root/crates/flavite-edit-context/src/grammar.rs"
     # Editor capture boundary extended to 35 positions

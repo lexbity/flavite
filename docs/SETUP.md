@@ -14,7 +14,19 @@ path here reflects the current codebase.
 
 Headless use (`flavite-cli`) needs none of the display/GPU requirements.
 
-## Install
+## Download (binaries)
+
+Prebuilt Linux binaries are published on
+[itch.io](https://lexbity.itch.io/flavite): download the AppImage, make it
+executable (`chmod +x flavite_*.AppImage`), and run it — no installation
+required. Tagged releases publish the same three binaries as tarballs, a
+`.deb`, and an AppImage to
+[GitHub Releases](https://github.com/lexbity/flavite/releases) (see
+[RELEASING.md](RELEASING.md) for artifact details). Keep
+`flavite-text-search-worker` beside the other binaries. There are no
+macOS/Windows binaries yet.
+
+## Install from source
 
 ```sh
 git clone https://github.com/lexbity/flavite
@@ -140,8 +152,10 @@ fail the command.
 
 ### macOS / Windows
 
-Covered by CI (`just setup`, `just gate`, docs, deny/audit, MSRV). No extra
-packages are required. The visual/fuzz/coverage harnesses are Linux-only.
+Not shipped platforms: release artifacts are Linux-only (see
+[RELEASING.md](RELEASING.md)). The desktop app needs a Wayland/X11 display,
+so a macOS/Windows build would additionally need window-system work before
+it could run; there is nothing to download for these platforms yet.
 
 ## Graph backend
 
@@ -161,8 +175,7 @@ switching to `canvas` is a workaround for driver problems, not a necessity.
 | Variable | Effect |
 |---|---|
 | `FLAVITE_VAULT` | Default vault folder for the desktop app. Overridden by `--vault PATH`. Unset: start screen / fallback root. |
-| `LATTICE_VAULT` | **Deprecated.** Honored only if `FLAVITE_VAULT` is unset; prints a deprecation notice. |
-| `FLAVITE_DATA_DIR` | When set to an absolute path, replaces the OS data dir entirely (vault registry, root guards, instance locks, app-launch memory, encoding hints, recovery checkpoints, operation keys). Vault-rooted state under `<vault>/.flavite/` is unaffected. |
+| `FLAVITE_DATA_DIR` | **Not read by the production binaries.** The data dir comes from the OS (`ProjectDirs`); test harnesses pass an explicit data directory in code instead. |
 | `FLAVITE_GRAPH_BACKEND` | `gpu` (default) or `canvas` for the graph renderer. |
 
 Additional variables exist for test harnesses and crash-simulation
@@ -190,8 +203,8 @@ kill processes or inject UI faults.
 Everything under `<vault>/.flavite/` is vault-rooted: it travels with the
 vault and is never machine-pinned. Everything under `<data>` is device-local.
 `<data>` is the OS data directory for the app (`ProjectDirs` for
-`com.flavite/Flavite` — e.g. `~/.local/share/Flavite` on Linux), with
-`FLAVITE_DATA_DIR` overriding it entirely when set to an absolute path.
+`com.flavite/Flavite` — e.g. `~/.local/share/Flavite` on Linux). The
+production binaries do not override it from the environment.
 
 ## Troubleshooting
 
@@ -205,8 +218,9 @@ vault and is never machine-pinned. Everything under `<data>` is device-local.
 
 ## See also
 
-- [APP-FEATURES.md](APP-FEATURES.md) — desktop app guide and shortcuts.
-- [CLI-FEATURES.md](CLI-FEATURES.md) — full CLI reference.
+- [APP-FEATURES.md](APP-FEATURES.md) — advanced editing reference:
+  Context Mode, selection sets, transforms, settings profiles.
+- [CLI-GUIDE.md](CLI-GUIDE.md) — full CLI reference.
 - [QueryLanguage.md](QueryLanguage.md) — query expression syntax.
 
 ### Source-search platform boundary

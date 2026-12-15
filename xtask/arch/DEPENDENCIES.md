@@ -9,11 +9,11 @@ Generated from `cargo metadata --format-version 1 --all-features`.
 | Crate | Tier | Responsibility |
 |---|---|---|
 | `flavite-api` | 2 | Registry, typed commands/results, revisioned views, events, capabilities (§4.1) |
-| `flavite-app` | 3 | Desktop application entry point; binary `flavite` (RFC-0003 TD-02/W13) |
+| `flavite-app` | 3 | Desktop application entry point; binary `flavite`; thin launcher over flavite-ui via iced_winit (RFC-0003 TD-02/W13) |
 | `flavite-buffer` | 1 | EditorModel/ropey, undo tree, D7 state machine (§4.1) |
 | `flavite-cli` | 3 | Headless CLI; consumes flavite-api (D16 dogfood) (§4.1) |
 | `flavite-edit-context` | 2 | Context Mode pure vocabulary, physical grammar, statechart and effect planning (FEUX-0002 X02); toolkit-free |
-| `flavite-editor` | 3 | iced widget over EditorModel (iced permitted here and in flavite-ui only) (§4.1) |
+| `flavite-editor` | 3 | iced widget over EditorModel (GUI stack permitted here and in flavite-ui; launched by flavite-app — arch layering §10.2) (§4.1) |
 | `flavite-encoding` | 1 | Strict ASCII/UTF-8/UTF-16 codecs, source-format descriptors, encoded↔decoded byte maps — std-only, IO-free (RFC-0006 §6.10) |
 | `flavite-fs` | 1 | Fs trait, atomic_write, watcher, path safety; FaultFs behind feature "fault" (§4.1) |
 | `flavite-graph` | 2 | Layout, spatial — CPU only (§4.1) |
@@ -194,6 +194,7 @@ Normal/build:
 - `iced` (normal)
 - `iced_winit` (normal)
 - `nucleo` (normal)
+- `rfd` (normal)
 - `tracing` (normal)
 
 Dev-only:
@@ -252,6 +253,7 @@ Normal/build:
 - `nucleo` ← flavite-ui
 - `nucleo-matcher` ← flavite-editor
 - `pulldown-cmark` ← flavite-index, flavite-syntax
+- `rfd` ← flavite-ui
 - `rusqlite` ← flavite-api, flavite-index, xtask
 - `similar` ← flavite-vault
 - `tantivy` ← flavite-index, xtask
@@ -261,11 +263,13 @@ Normal/build:
 
 ## Layering rules (§10.2)
 
-Core-tier crates: flavite-fs, flavite-syntax, flavite-encoding, flavite-text-search, flavite-index, flavite-buffer, flavite-vault, flavite-api, flavite-graph, flavite-graph-protocol, flavite-workspace, flavite-theme, flavite-cli, flavite-settings
+Checked crates (every workspace crate except UI/exempt; closure over the full metadata graph, normal+build): flavite-api, flavite-buffer, flavite-cli, flavite-edit-context, flavite-encoding, flavite-fs, flavite-graph, flavite-graph-protocol, flavite-index, flavite-settings, flavite-syntax, flavite-text-search, flavite-text-search-worker, flavite-theme, flavite-vault, flavite-workspace
 
-Forbidden in core-tier transitive closure (normal+build): iced, iced_*, winit, wgpu, cosmic-text
+Forbidden in checked-crate transitive closure: iced, iced_*, winit, wgpu, wgpu_*, accesskit, accesskit_*, cosmic-text, rfd
 
-UI crates (may depend on forbidden): flavite-editor, flavite-ui
+UI crates (may depend on forbidden): flavite-editor, flavite-ui, flavite-app
+
+Exempt crates (recorded in crates.toml, not shipped): xtask
 
 ## Coverage floors (§10.5)
 

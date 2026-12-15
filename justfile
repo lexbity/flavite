@@ -580,3 +580,10 @@ release-snapshot:
 # contents: write (release.yml provides it).
 release:
     goreleaser release --clean
+
+# Build the x86_64 AppImage from a goreleaser tarball (snapshot or release)
+# into <out-dir>, then smoke-test the CLI from inside the image. CI runs this
+# verbatim (release.yml). Needs no host tools: appimagetool is pinned and
+# downloaded by the script itself (see scripts/package-appimage.sh).
+release-appimage tarball out-dir="dist":
+    bash scripts/package-appimage.sh {{tarball}} {{out-dir}}

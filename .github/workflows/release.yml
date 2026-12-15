@@ -4,10 +4,17 @@
 #
 # Triggers:
 #   - push of a v* tag  → job `release`: full GoReleaser release (tarballs,
-#     checksums, .deb, AUR source PKGBUILD into the release, GitHub Release).
+#     checksums, .deb, AUR source PKGBUILD into the release, GitHub Release),
+#     then job `release-appimage`: builds the amd64 AppImage from the
+#     published tarball and uploads it onto the same release (checksums.txt
+#     gains its line via --clobber). GoReleaser itself has no AppImage format,
+#     and its after-hooks run post-publish, so the AppImage is assembled
+#     outside goreleaser by scripts/package-appimage.sh (self-provisioning:
+#     pinned appimagetool download inside the script — no extra host tools).
 #   - pull_request      → job `release-snapshot`: `goreleaser check` +
-#     `--snapshot --clean` (full pipeline, nothing published), so packaging
-#     and cross-build regressions fail on the PR, not at tag time.
+#     `--snapshot --clean` (full pipeline, nothing published) plus an
+#     AppImage build from the snapshot tarball, so packaging and cross-build
+#     regressions fail on the PR, not at tag time.
 #
 # Conventions (same as ci.yml): all actions pinned to full commit SHAs
 # (Dependabot maintains the pins), every job has timeout-minutes, top-level
@@ -115,6 +122,12 @@ jobs:
           just release-check
           just release-snapshot
 
+      - name: AppImage from the snapshot tarball
+        run: |
+          set -euo pipefail
+          tarball="$(ls dist/flavite_*_amd64.tar.gz | head -n1)"
+          just release-appimage "$tarball"
+
   release:
     name: release (ubuntu-26.04)
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -187,3 +200,43 @@ jobs:
         run: |
           just release-check
           just release
+
+  # The AppImage is built from the PUBLISHED tarball (not rebuilt), so it
+  # packages exactly the shipped binaries. GoReleaser has no AppImage format
+  # and its after-hooks run post-publish, hence this follow-up job: build +
+  # smoke-test, then upload onto the same release and append the checksum to
+  # checksums.txt (--clobber rewrite of our own fresh release).
+  release-appimage:
+    name: release-appimage (ubuntu-26.04)
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [release]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    # Job-level only: the grep gate requires top-level `permissions:
+    # contents: read`. contents: write is needed to upload onto the release;
+    # unreachable from pull_request (see the `if:` above).
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: 1.59.0
+
+      - name: Download the published amd64 tarball
+        run: gh release download "$GITHUB_REF_NAME" --pattern 'flavite_*_amd64.tar.gz' --dir dist
+
+      - name: Build AppImage (pinned appimagetool inside the script)
+        run: just release-appimage "$(ls dist/flavite_*_amd64.tar.gz | head -n1)"
+
+      - name: Upload AppImage and append its checksum
+        run: |
+          set -euo pipefail
+          gh release download "$GITHUB_REF_NAME" --pattern 'checksums.txt' --dir dist --clobber
+          sha256sum dist/*.AppImage >> dist/checksums.txt
+          gh release upload "$GITHUB_REF_NAME" dist/*.AppImage dist/checksums.txt --clobber

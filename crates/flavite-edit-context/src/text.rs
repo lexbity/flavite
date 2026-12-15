@@ -7,7 +7,7 @@
 //! data-driven keymap approach; these text helpers have no dependency on
 //! the grammar and belong in their own module.
 
-use flavite_syntax::text::{TextByte, clamp_char_boundary, prev_grapheme_boundary};
+use flavite_syntax::text::clamp_grapheme_boundary;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Unicode word selection shared by right-click and the Select menu.
@@ -33,27 +33,6 @@ pub fn selected_characters(text: &str, selection: (usize, usize)) -> usize {
         .map_or(0, |selected| selected.graphemes(true).count())
 }
 
-/// Clamp to the nearest grapheme boundary at or before `byte` (moved from
-/// `flavite-editor/src/viewport.rs`, which now delegates here).
-///
-/// # Panics
-/// Only if the pinned grapheme cursor reports incomplete context on a fully
-/// owned `&str` — treated as a defect, never as input (same contract as the
-/// moved implementation).
-#[must_use]
-pub fn clamp_grapheme_boundary(text: &str, byte: usize) -> usize {
-    let byte = clamp_char_boundary(text, byte);
-    let mut cursor = unicode_segmentation::GraphemeCursor::new(byte, text.len(), true);
-    if cursor
-        .is_boundary(text, 0)
-        .expect("complete text supplies grapheme context")
-    {
-        byte
-    } else {
-        prev_grapheme_boundary(text, TextByte(byte)).0
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,14 +48,5 @@ mod tests {
         assert_eq!(selected_characters(text, (12, 6)), 4);
         assert_eq!(selected_characters("👩‍💻", (0, "👩‍💻".len())), 1);
         assert_eq!(selected_characters(text, (1, usize::MAX)), 0);
-    }
-
-    #[test]
-    fn clamping_lands_on_grapheme_boundaries() {
-        let text = "a🧑🏽‍💻e\u{301}";
-        assert_eq!(clamp_grapheme_boundary(text, 1), 1);
-        assert_eq!(clamp_grapheme_boundary(text, 2), 1); // inside the ZWJ cluster
-        assert_eq!(clamp_grapheme_boundary(text, usize::MAX), text.len());
-        assert_eq!(clamp_grapheme_boundary("é", 1), 0); // inside a char, clamp to char boundary first
     }
 }

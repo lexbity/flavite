@@ -117,6 +117,10 @@
       "kind": "external"
     },
     {
+      "id": "rfd",
+      "kind": "external"
+    },
+    {
       "id": "rusqlite",
       "kind": "external"
     },
@@ -509,6 +513,11 @@
     {
       "from": "flavite-ui",
       "to": "nucleo",
+      "kind": "normal"
+    },
+    {
+      "from": "flavite-ui",
+      "to": "rfd",
       "kind": "normal"
     },
     {

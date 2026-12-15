@@ -1289,14 +1289,8 @@ pub(crate) fn install_receipt(
                     .iter()
                     .map(|selection| {
                         flavite_workspace::CommittedSelection::new(
-                            flavite_editor::viewport::clamp_grapheme_boundary(
-                                &text,
-                                selection.anchor,
-                            ),
-                            flavite_editor::viewport::clamp_grapheme_boundary(
-                                &text,
-                                selection.head,
-                            ),
+                            flavite_syntax::text::clamp_grapheme_boundary(&text, selection.anchor),
+                            flavite_syntax::text::clamp_grapheme_boundary(&text, selection.head),
                         )
                     })
                     .collect()

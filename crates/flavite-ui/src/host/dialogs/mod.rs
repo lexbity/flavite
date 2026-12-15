@@ -233,6 +233,13 @@ fn cancel_button() -> iced::widget::Button<'static, Message> {
         .on_press(Message::DialogCancel)
 }
 
+fn close_button() -> iced::widget::Button<'static, Message> {
+    button(text("Close"))
+        .padding(tab_strip::chip_padding())
+        .style(style::ghost())
+        .on_press(Message::DialogCancel)
+}
+
 /// The flavite logo, decoded once from the packaged icon. The UI's iced
 /// build ships without image codecs, so the embedded PNG decodes through
 /// the API's bounded decoder and caches the RGBA handle.
@@ -255,11 +262,10 @@ fn logo_handle() -> Option<&'static iced::widget::image::Handle> {
         .as_ref()
 }
 
-/// Project constants for the About card.
-const ABOUT_WEBSITE: &str = "https://flavite.lexbytes.org";
-const ABOUT_GITHUB: &str = "https://github.com/lexbity/flavite";
-const ABOUT_LICENSE: &str = "https://github.com/lexbity/flavite/blob/main/LICENSE";
-const ABOUT_CONTRIBUTORS: &str = "https://github.com/lexbity/flavite/blob/main/AUTHORS.md";
+/// Project constants for the About card and the Help menu external links.
+pub const ABOUT_WEBSITE: &str = "https://flavite.lexbytes.org";
+pub const ABOUT_DISCORD: &str = "https://discord.gg/5H2EYfHtN2";
+pub const ABOUT_REPORT_ISSUE: &str = "https://github.com/lexbity/flavite/issues";
 
 /// The About card: logo, version, license, and the project links. Every
 /// link row opens the hard-coded URL through the OS handler.
@@ -285,10 +291,11 @@ fn about_card(metrics: style::Metrics) -> Element<'static, Message> {
         .spacing(metrics.spacing_sm)
         .align_x(alignment::Horizontal::Center);
     if let Some(logo) = logo_handle() {
+        let logo_size = 96.0 * metrics.scale;
         body = body.push(
             image(logo.clone())
-                .width(Length::Fixed(96.0))
-                .height(Length::Fixed(96.0)),
+                .width(Length::Fixed(logo_size))
+                .height(Length::Fixed(logo_size)),
         );
     }
     body = body.push(text("Flavite").size(metrics.heading));
@@ -302,15 +309,13 @@ fn about_card(metrics: style::Metrics) -> Element<'static, Message> {
     );
     let mut links = column![].spacing(2);
     for (label, url) in [
-        ("Website", ABOUT_WEBSITE),
-        ("GitHub", ABOUT_GITHUB),
-        ("License", ABOUT_LICENSE),
-        ("Contributors", ABOUT_CONTRIBUTORS),
+        ("join our discord", ABOUT_DISCORD),
+        ("report an issue", ABOUT_REPORT_ISSUE),
     ] {
         links = links.push(link(label, url));
     }
     body = body.push(links);
-    body = body.push(cancel_button());
+    body = body.push(close_button());
     dialog_card(metrics, body)
 }
 

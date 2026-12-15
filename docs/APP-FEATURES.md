@@ -305,6 +305,7 @@ Both commands operate **document-wide** on the current frozen revision and
 |---|---|
 | `editor.select_matches` | selects every match of the query (literal or regex, case-sensitive optional). |
 | `editor.split_selection` | the Kakoune `S` complement: selects the gaps *between* matches, document-wide (leading/trailing gaps included only when nonempty). |
+| `editor.keep_matching` | filters the *existing* selection set: with `keep`, only selections containing at least one match survive; without it, matching selections are dropped. Refused whole if the filter would empty the set. |
 
 Both are available from the **Select** menu and the command palette. From
 the menu, the command opens an owned query row in the note pane with

@@ -7,11 +7,12 @@
 //! primary member for the single-selection flows that predate multi-member
 //! support (delivered behavior is the N=1 case of every accessor).
 
-use crate::viewport::{clamp_char_boundary, clamp_grapheme_boundary};
+use crate::viewport::clamp_char_boundary;
 use flavite_buffer::chunks::DocumentText;
 use flavite_buffer::selection::{
     RawSelection, Selection, SelectionSet, is_grapheme_boundary_document,
 };
+use flavite_syntax::text::clamp_grapheme_boundary;
 
 /// The live selection state of one editor widget. Never empty; members are
 /// canonical (sorted, non-overlapping, grapheme-aligned).

@@ -22,13 +22,13 @@
 use std::io::{BufReader, Write, stdout};
 use std::process::exit;
 
+use flavite_text_search::Matcher;
 use flavite_text_search::matcher::{MatchLimits, MatchMode, MatchOptions};
 use flavite_text_search::protocol::{
     self, FRAME_MAX_BYTES, FailureCode, FromHelper, MAX_SCOPE_SPANS, RequestKind, SOURCE_MAX_BYTES,
     ToHelper, WireMatch, encode_reply, read_request, write_frame,
 };
 use flavite_text_search::template::{ReplacementTemplate, TemplateGrammar};
-use flavite_text_search::{Matcher, Span, TextByte};
 
 /// Address-space ceiling for this helper (NFR-7: shared source workers
 /// ≤ 128 MiB). Applied before any allocation-heavy work.
@@ -647,42 +647,6 @@ fn run_request(out: &mut dyn Write, request: &ActiveRequest) {
             output_len,
         },
     );
-}
-
-#[allow(dead_code)]
-fn preflight_output(
-    source: &str,
-    scope: Option<Span<TextByte>>,
-    matcher: &Matcher,
-    template: &ReplacementTemplate,
-    request: &ActiveRequest,
-) -> Result<u64, FailureCode> {
-    let mut output_len = u64::try_from(source.len()).map_err(|_| FailureCode::Limit)?;
-    if output_len > request.max_output {
-        return Err(FailureCode::Limit);
-    }
-    let iter = matcher
-        .iter_matches(source, scope)
-        .map_err(|_| FailureCode::Source)?;
-    for item in iter {
-        if request.cancelled {
-            return Err(FailureCode::Cancelled);
-        }
-        let hit = item.map_err(|_| FailureCode::Limit)?;
-        let expansion_len = template
-            .expansion_len(matcher, &hit)
-            .map_err(|_| FailureCode::Template)?;
-        let span_len =
-            u64::try_from(hit.span.end.0 - hit.span.start.0).map_err(|_| FailureCode::Limit)?;
-        output_len = output_len
-            .checked_sub(span_len)
-            .and_then(|rest| rest.checked_add(u64::try_from(expansion_len).ok()?))
-            .ok_or(FailureCode::Limit)?;
-        if output_len > request.max_output {
-            return Err(FailureCode::Limit);
-        }
-    }
-    Ok(output_len)
 }
 
 /// Preflight for span-based matching: proves every capture/template and the

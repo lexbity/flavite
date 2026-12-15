@@ -3,8 +3,9 @@
 //! - `arch gen` — reads `cargo metadata`, writes `xtask/arch/crate-graph.json` +
 //!   `xtask/arch/DEPENDENCIES.md`.
 //! - `arch check` — drift (regenerate + diff), edges (actual == expected), layering
-//!   (transitive closure of core-tier normal+build deps must not contain
-//!   iced/iced_*/winit/wgpu/cosmic-text).
+//!   (transitive closure, over the full cargo-metadata graph, of every
+//!   workspace crate not classified `ui_crates`/`exempt` in crates.toml
+//!   must not contain the forbidden GUI-stack patterns).
 //! - Query CLI: `deps`, `dependents`, `path`, `why`, `violations` — JSON on stdout.
 
 use anyhow::{Context, Result};
@@ -94,11 +95,11 @@ struct ActiveEdge {
 #[derive(Debug, Deserialize, Default)]
 struct LayeringSection {
     #[serde(default)]
-    core_tier: Vec<String>,
-    #[serde(default)]
     forbidden: Vec<String>,
     #[serde(default)]
     ui_crates: Vec<String>,
+    #[serde(default)]
+    exempt: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -132,21 +133,25 @@ fn run_cargo_metadata(workspace_root: &Path) -> Result<CargoMetadata> {
 // Graph construction
 // ---------------------------------------------------------------------------
 
-fn build_graph(metadata: &CargoMetadata, first_party: &BTreeSet<String>) -> CrateGraph {
-    let workspace_set: HashSet<&str> = metadata
+/// Names of the workspace member packages. Package IDs look like
+/// "path+file:///...#name@version" or "registry+...#name@version"; match by
+/// finding the package with this ID and using its name.
+fn workspace_member_names(metadata: &CargoMetadata) -> BTreeSet<String> {
+    metadata
         .workspace_members
         .iter()
-        .map(|id| {
-            // Package IDs look like "path+file:///...#name@version" or "registry+...#name@version"
-            // We match by finding the package with this ID and using its name.
+        .filter_map(|id| {
             metadata
                 .packages
                 .iter()
                 .find(|p| &p.id == id)
-                .map(|p| p.name.as_str())
-                .unwrap_or("")
+                .map(|p| p.name.clone())
         })
-        .collect();
+        .collect()
+}
+
+fn build_graph(metadata: &CargoMetadata, first_party: &BTreeSet<String>) -> CrateGraph {
+    let workspace_set = workspace_member_names(metadata);
 
     let mut nodes: Vec<Node> = Vec::new();
     let mut edges: Vec<Edge> = Vec::new();
@@ -302,17 +307,33 @@ fn render_dependencies_md(
 
     // Layering rules.
     md.push_str("## Layering rules (§10.2)\n\n");
+    let classified: BTreeSet<&str> = crates_toml
+        .layering
+        .ui_crates
+        .iter()
+        .chain(&crates_toml.layering.exempt)
+        .map(|s| s.as_str())
+        .collect();
+    let checked: Vec<&str> = workspace_nodes
+        .iter()
+        .map(|n| n.id.as_str())
+        .filter(|id| !classified.contains(id))
+        .collect();
     md.push_str(&format!(
-        "Core-tier crates: {}\n\n",
-        crates_toml.layering.core_tier.join(", ")
+        "Checked crates (every workspace crate except UI/exempt; closure over the full metadata graph, normal+build): {}\n\n",
+        checked.join(", ")
     ));
     md.push_str(&format!(
-        "Forbidden in core-tier transitive closure (normal+build): {}\n\n",
+        "Forbidden in checked-crate transitive closure: {}\n\n",
         crates_toml.layering.forbidden.join(", ")
     ));
     md.push_str(&format!(
         "UI crates (may depend on forbidden): {}\n\n",
         crates_toml.layering.ui_crates.join(", ")
+    ));
+    md.push_str(&format!(
+        "Exempt crates (recorded in crates.toml, not shipped): {}\n\n",
+        crates_toml.layering.exempt.join(", ")
     ));
 
     // Coverage floors.
@@ -510,9 +531,9 @@ pub fn check(workspace_root: &Path) -> Result<CheckReport> {
         }
     }
 
-    // Check 3: Layering — transitive closure of core-tier normal+build deps
-    // must not contain forbidden crates.
-    let layering_violations = check_layering(&graph, &crates_toml);
+    // Check 3: Layering — transitive closure over the full metadata graph
+    // of every checked crate must not contain forbidden crates.
+    let layering_violations = check_layering(&metadata, &crates_toml);
 
     Ok(CheckReport {
         drift,
@@ -521,22 +542,85 @@ pub fn check(workspace_root: &Path) -> Result<CheckReport> {
     })
 }
 
-fn check_layering(graph: &CrateGraph, crates_toml: &CratesToml) -> Vec<String> {
-    let mut violations = Vec::new();
-
-    // Build adjacency map for normal+build edges only.
-    let mut adjacency: HashMap<&str, Vec<&str>> = HashMap::new();
-    for edge in &graph.edges {
-        if edge.kind == "normal" || edge.kind == "build" {
+/// Adjacency over the FULL metadata graph: every package (workspace and
+/// external, keyed by name) to its normal+build dependency names. Unlike
+/// the artifact graph this does not prune unlisted externals, so a checked
+/// crate cannot hide a GUI dep behind an unlisted intermediate. Name
+/// merging across versions only widens the closure (conservative).
+fn full_adjacency(metadata: &CargoMetadata) -> HashMap<String, Vec<String>> {
+    let mut adjacency: HashMap<String, Vec<String>> = HashMap::new();
+    for pkg in &metadata.packages {
+        for dep in &pkg.dependencies {
+            if dep.kind.as_deref() == Some("dev") {
+                continue;
+            }
             adjacency
-                .entry(edge.from.as_str())
+                .entry(pkg.name.clone())
                 .or_default()
-                .push(edge.to.as_str());
+                .push(dep.name.clone());
         }
     }
+    adjacency
+}
 
-    for core_crate in &crates_toml.layering.core_tier {
-        // BFS for transitive closure.
+/// The forbidden pattern matching `name`, if any: exact names, or a
+/// trailing `*` as a prefix wildcard.
+fn forbidden_match<'a>(name: &str, patterns: &'a [String]) -> Option<&'a str> {
+    patterns.iter().find_map(|pattern| {
+        let matched = match pattern.strip_suffix('*') {
+            Some(prefix) => name.starts_with(prefix),
+            None => name == pattern,
+        };
+        matched.then_some(pattern.as_str())
+    })
+}
+
+fn check_layering(metadata: &CargoMetadata, crates_toml: &CratesToml) -> Vec<String> {
+    let mut violations = Vec::new();
+    let workspace = workspace_member_names(metadata);
+    let ui_crates: BTreeSet<&str> = crates_toml
+        .layering
+        .ui_crates
+        .iter()
+        .map(|s| s.as_str())
+        .collect();
+    let exempt: BTreeSet<&str> = crates_toml
+        .layering
+        .exempt
+        .iter()
+        .map(|s| s.as_str())
+        .collect();
+
+    // The classification must be a partition of the workspace: no crate in
+    // two classes, no listed name that is not a workspace member. Every
+    // remaining member is checked — derived, never hand-listed.
+    let overlap: Vec<&str> = ui_crates.intersection(&exempt).copied().collect();
+    if !overlap.is_empty() {
+        violations.push(format!(
+            "config: crate(s) listed as both ui_crates and exempt: {}",
+            overlap.join(", ")
+        ));
+    }
+    let unknown: Vec<&str> = ui_crates
+        .union(&exempt)
+        .filter(|name| !workspace.contains(**name))
+        .copied()
+        .collect();
+    if !unknown.is_empty() {
+        violations.push(format!(
+            "config: ui_crates/exempt name(s) not workspace members: {}",
+            unknown.join(", ")
+        ));
+    }
+
+    let adjacency = full_adjacency(metadata);
+    let checked: Vec<&String> = workspace
+        .iter()
+        .filter(|name| !ui_crates.contains(name.as_str()) && !exempt.contains(name.as_str()))
+        .collect();
+
+    for core_crate in checked {
+        // BFS for transitive closure over the full graph.
         let mut visited: HashSet<&str> = HashSet::new();
         let mut queue: VecDeque<&str> = VecDeque::new();
         queue.push_back(core_crate.as_str());
@@ -544,29 +628,19 @@ fn check_layering(graph: &CrateGraph, crates_toml: &CratesToml) -> Vec<String> {
 
         while let Some(current) = queue.pop_front() {
             if let Some(deps) = adjacency.get(current) {
-                for &dep in deps {
-                    if visited.insert(dep) {
-                        queue.push_back(dep);
+                for dep in deps {
+                    if visited.insert(dep.as_str()) {
+                        queue.push_back(dep.as_str());
                     }
                 }
             }
         }
 
-        // Check if any forbidden crate is in the closure.
-        for forbidden_pattern in &crates_toml.layering.forbidden {
-            for visited_crate in &visited {
-                if forbidden_pattern.ends_with('*') {
-                    let prefix = &forbidden_pattern[..forbidden_pattern.len() - 1];
-                    if visited_crate.starts_with(prefix) {
-                        violations.push(format!(
-                            "{core_crate} → {visited_crate} (matches forbidden pattern {forbidden_pattern})"
-                        ));
-                    }
-                } else if *visited_crate == forbidden_pattern {
-                    violations.push(format!(
-                        "{core_crate} → {visited_crate} (forbidden: {forbidden_pattern})"
-                    ));
-                }
+        for visited_crate in &visited {
+            if let Some(pattern) = forbidden_match(visited_crate, &crates_toml.layering.forbidden) {
+                violations.push(format!(
+                    "{core_crate} → {visited_crate} (matches forbidden pattern {pattern})"
+                ));
             }
         }
     }
@@ -628,7 +702,7 @@ pub fn query(workspace_root: &Path, subcommand: &str, args: &[String]) -> Result
             println!("{}", serde_json::to_string_pretty(&info)?);
         }
         "violations" => {
-            let violations = check_layering(&graph, &crates_toml);
+            let violations = check_layering(&metadata, &crates_toml);
             println!("{}", serde_json::to_string_pretty(&violations)?);
         }
         other => {
@@ -756,83 +830,61 @@ mod tests {
         assert_eq!(edges[2].from, "b");
     }
 
-    #[test]
-    fn layering_check_detects_direct_forbidden() {
-        let graph = CrateGraph {
-            nodes: vec![
-                Node {
-                    id: "flavite-fs".into(),
-                    kind: "workspace".into(),
-                },
-                Node {
-                    id: "iced".into(),
-                    kind: "external".into(),
-                },
-            ],
-            edges: vec![Edge {
-                from: "flavite-fs".into(),
-                to: "iced".into(),
-                kind: "normal".into(),
-            }],
-        };
-        let crates_toml = CratesToml {
+    type DepSpec<'a> = (&'a str, Option<&'a str>);
+    type PkgSpec<'a> = (&'a str, &'a [DepSpec<'a>]);
+
+    fn meta(specs: &[PkgSpec<'_>], members: &[&str]) -> CargoMetadata {
+        CargoMetadata {
+            packages: specs
+                .iter()
+                .map(|(name, deps)| Package {
+                    name: (*name).to_string(),
+                    id: format!("id:{name}"),
+                    dependencies: deps
+                        .iter()
+                        .map(|(dep, kind)| Dependency {
+                            name: (*dep).to_string(),
+                            kind: kind.map(ToString::to_string),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            workspace_members: members.iter().map(|name| format!("id:{name}")).collect(),
+        }
+    }
+
+    fn layering_toml(forbidden: &[&str], ui_crates: &[&str], exempt: &[&str]) -> CratesToml {
+        CratesToml {
             tiers: Tiers::default(),
             responsibilities: HashMap::new(),
             edges: EdgesSection::default(),
             layering: LayeringSection {
-                core_tier: vec!["flavite-fs".into()],
-                forbidden: vec!["iced".into()],
-                ui_crates: vec![],
+                forbidden: forbidden.iter().map(|s| (*s).to_string()).collect(),
+                ui_crates: ui_crates.iter().map(|s| (*s).to_string()).collect(),
+                exempt: exempt.iter().map(|s| (*s).to_string()).collect(),
             },
             first_party_externals: FirstPartyExternals::default(),
-        };
-        let violations = check_layering(&graph, &crates_toml);
+        }
+    }
+
+    #[test]
+    fn layering_check_detects_direct_forbidden() {
+        let metadata = meta(&[("flavite-fs", &[("iced", None)])], &["flavite-fs"]);
+        let violations = check_layering(&metadata, &layering_toml(&["iced"], &[], &[]));
         assert_eq!(violations.len(), 1);
         assert!(violations[0].contains("iced"));
     }
 
     #[test]
     fn layering_check_detects_transitive_forbidden() {
-        let graph = CrateGraph {
-            nodes: vec![
-                Node {
-                    id: "flavite-fs".into(),
-                    kind: "workspace".into(),
-                },
-                Node {
-                    id: "flavite-syntax".into(),
-                    kind: "workspace".into(),
-                },
-                Node {
-                    id: "winit".into(),
-                    kind: "external".into(),
-                },
+        let metadata = meta(
+            &[
+                ("flavite-fs", &[("flavite-syntax", None)]),
+                ("flavite-syntax", &[("winit", None)]),
             ],
-            edges: vec![
-                Edge {
-                    from: "flavite-fs".into(),
-                    to: "flavite-syntax".into(),
-                    kind: "normal".into(),
-                },
-                Edge {
-                    from: "flavite-syntax".into(),
-                    to: "winit".into(),
-                    kind: "normal".into(),
-                },
-            ],
-        };
-        let crates_toml = CratesToml {
-            tiers: Tiers::default(),
-            responsibilities: HashMap::new(),
-            edges: EdgesSection::default(),
-            layering: LayeringSection {
-                core_tier: vec!["flavite-fs".into(), "flavite-syntax".into()],
-                forbidden: vec!["winit".into()],
-                ui_crates: vec![],
-            },
-            first_party_externals: FirstPartyExternals::default(),
-        };
-        let violations = check_layering(&graph, &crates_toml);
+            &["flavite-fs", "flavite-syntax"],
+        );
+        let violations = check_layering(&metadata, &layering_toml(&["winit"], &[], &[]));
         // Both flavite-fs (transitive) and flavite-syntax (direct) violate.
         assert!(!violations.is_empty());
         assert!(violations.iter().any(|v| v.contains("flavite-fs")));
@@ -841,70 +893,81 @@ mod tests {
 
     #[test]
     fn layering_check_ignores_dev_deps() {
-        let graph = CrateGraph {
-            nodes: vec![
-                Node {
-                    id: "flavite-fs".into(),
-                    kind: "workspace".into(),
-                },
-                Node {
-                    id: "iced".into(),
-                    kind: "external".into(),
-                },
-            ],
-            edges: vec![Edge {
-                from: "flavite-fs".into(),
-                to: "iced".into(),
-                kind: "dev".into(),
-            }],
-        };
-        let crates_toml = CratesToml {
-            tiers: Tiers::default(),
-            responsibilities: HashMap::new(),
-            edges: EdgesSection::default(),
-            layering: LayeringSection {
-                core_tier: vec!["flavite-fs".into()],
-                forbidden: vec!["iced".into()],
-                ui_crates: vec![],
-            },
-            first_party_externals: FirstPartyExternals::default(),
-        };
-        let violations = check_layering(&graph, &crates_toml);
+        let metadata = meta(&[("flavite-fs", &[("iced", Some("dev"))])], &["flavite-fs"]);
+        let violations = check_layering(&metadata, &layering_toml(&["iced"], &[], &[]));
         assert!(violations.is_empty(), "dev-deps are exempt from layering");
     }
 
     #[test]
-    fn layering_check_wildcard_pattern() {
-        let graph = CrateGraph {
-            nodes: vec![
-                Node {
-                    id: "flavite-fs".into(),
-                    kind: "workspace".into(),
-                },
-                Node {
-                    id: "iced_wgpu".into(),
-                    kind: "external".into(),
-                },
-            ],
-            edges: vec![Edge {
-                from: "flavite-fs".into(),
-                to: "iced_wgpu".into(),
-                kind: "normal".into(),
-            }],
-        };
-        let crates_toml = CratesToml {
-            tiers: Tiers::default(),
-            responsibilities: HashMap::new(),
-            edges: EdgesSection::default(),
-            layering: LayeringSection {
-                core_tier: vec!["flavite-fs".into()],
-                forbidden: vec!["iced_*".into()],
-                ui_crates: vec![],
-            },
-            first_party_externals: FirstPartyExternals::default(),
-        };
-        let violations = check_layering(&graph, &crates_toml);
+    fn layering_check_detects_unlisted_external() {
+        // iced_widget appears in no config list; the full-graph closure must
+        // still see it (the pruned artifact graph dropped it entirely).
+        let metadata = meta(&[("flavite-fs", &[("iced_widget", None)])], &["flavite-fs"]);
+        let violations = check_layering(&metadata, &layering_toml(&["iced", "iced_*"], &[], &[]));
         assert_eq!(violations.len(), 1);
+        assert!(violations[0].contains("iced_widget"));
+    }
+
+    #[test]
+    fn layering_check_detects_forbidden_behind_external_intermediate() {
+        // fs -> ext_a (external-only) -> iced: external packages have no
+        // outgoing edges in the artifact graph, so this was invisible.
+        let metadata = meta(
+            &[
+                ("flavite-fs", &[("ext_a", None)]),
+                ("ext_a", &[("iced", None)]),
+            ],
+            &["flavite-fs"],
+        );
+        let violations = check_layering(&metadata, &layering_toml(&["iced"], &[], &[]));
+        assert_eq!(violations.len(), 1);
+        assert!(violations[0].contains("iced"));
+    }
+
+    #[test]
+    fn layering_check_classifies_ui_exempt_and_unlisted_workspace_crates() {
+        let metadata = meta(
+            &[
+                ("flavite-ui", &[("iced", None)]),
+                ("xtask", &[("iced", None), ("cosmic-text", None)]),
+                ("flavite-newcore", &[("iced_widget", None)]),
+            ],
+            &["flavite-ui", "xtask", "flavite-newcore"],
+        );
+        let violations = check_layering(
+            &metadata,
+            &layering_toml(
+                &["iced", "iced_*", "cosmic-text"],
+                &["flavite-ui"],
+                &["xtask"],
+            ),
+        );
+        // Only the unclassified new crate is checked (derived set) and
+        // flagged; the classified UI crate and exempt tooling are not.
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].contains("flavite-newcore"));
+    }
+
+    #[test]
+    fn layering_check_rejects_overlapping_or_unknown_classification() {
+        let metadata = meta(&[("flavite-fs", &[])], &["flavite-fs"]);
+        let violations = check_layering(
+            &metadata,
+            &layering_toml(&["iced"], &["flavite-fs", "flavite-ghost"], &["flavite-fs"]),
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("both ui_crates and exempt")),
+            "{violations:?}"
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("not workspace members")),
+            "{violations:?}"
+        );
+        assert!(violations.iter().any(|v| v.contains("flavite-ghost")));
     }
 
     #[test]

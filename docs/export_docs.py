@@ -1,15 +1,24 @@
 #!/usr/bin/env python3
 """Convert Markdown documentation into Hugo-compatible content.
 
-Reads all ``.md`` files from a source directory (default ``./docs``) and writes
-them to ``content/docs/`` with Hugo front matter, organized into category
-folders based on filename keywords:
+Stage 1 of the website pipeline. The flavite website (Hugo + Symblix theme)
+is maintained in a separate repository; this script exports this repo's
+``docs/*.md`` into a ``flavite-content`` tree whose layout the website's
+``scripts/import-content.sh`` consumes (stage 2, flattening into
+``content/en/docs/latest/<slug>.md``)::
 
-    readme | intro | overview            -> getting-started/
-    install | setup | configure          -> getting-started/
-    usage | guide | tutorial             -> guides/
-    api | reference | docs               -> reference/
-    everything else                      -> miscellaneous/
+    docs/SETUP.md          -> getting-started/SETUP.md
+    docs/APP-GUIDE.md      -> guides/APP-GUIDE.md
+    docs/CLI-GUIDE.md      -> guides/CLI-GUIDE.md
+    docs/APP-FEATURES.md   -> guides/APP-FEATURES.md
+    docs/QueryLanguage.md  -> miscellaneous/QueryLanguage.md
+
+The mapping is explicit (``PAGES`` below), not keyword-derived: a keyword
+heuristic silently misfiled ``APP-FEATURES.md``, which is how the advanced
+editing reference never reached the site. ``RELEASING.md`` is a maintainer
+document and is intentionally not exported. Unknown ``.md`` files fall back
+to ``miscellaneous/`` with a warning so new docs are never silently dropped;
+add them to ``PAGES`` (and to the site importer's ``MAP``) when they appear.
 """
 
 from __future__ import annotations
@@ -20,27 +29,33 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-# Categories in priority order; the first matching rule wins.
-# (category folder, category index, filename keywords)
-CATEGORIES = [
-    ("getting-started", 0, ("readme", "intro", "overview")),
-    ("getting-started", 0, ("install", "setup", "configure")),
-    ("guides", 1, ("usage", "guide", "tutorial")),
-    ("reference", 2, ("api", "reference", "docs")),
-    ("miscellaneous", 3, ()),
-]
+# Explicit page map: source filename -> (flavite-content folder, weight).
+# Folder names must match the website importer's source paths.
+PAGES: dict[str, tuple[str, int]] = {
+    "SETUP.md": ("getting-started", 10),
+    "APP-GUIDE.md": ("guides", 15),
+    "APP-FEATURES.md": ("guides", 17),
+    "CLI-GUIDE.md": ("guides", 20),
+    "QueryLanguage.md": ("miscellaneous", 25),
+}
+
+# Maintainer-internal documents that must not be published on the website.
+EXCLUDE = {"RELEASING.md"}
 
 FRONT_MATTER_DELIM = re.compile(r"\A---\s*\n.*?\n---\s*\n", re.DOTALL)
 HEADING_RE = re.compile(r"\A#{1,6}\s+(.+?)\s*#*\s*$")
 
 
 def categorize(filename: str) -> tuple[str, int]:
-    """Return (folder, category_index) for a source filename."""
-    stem = Path(filename).stem.lower()
-    for folder, index, keywords in CATEGORIES:
-        if any(keyword in stem for keyword in keywords):
-            return folder, index
-    return "miscellaneous", 3
+    """Return (folder, weight) for a source filename.
+
+    Known pages use the explicit ``PAGES`` map; unknown files fall back to
+    ``miscellaneous/`` (with a warning in ``main``) so they are exported
+    rather than silently dropped.
+    """
+    if filename in PAGES:
+        return PAGES[filename]
+    return "miscellaneous", 30
 
 
 def extract_title(content: str, filename: str) -> tuple[str, str]:

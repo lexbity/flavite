@@ -566,10 +566,7 @@ fn handle_inner(
                             .iter()
                             .map(|s| {
                                 let clamp = |at: usize| {
-                                    flavite_editor::viewport::clamp_grapheme_boundary(
-                                        &current_text,
-                                        at,
-                                    )
+                                    flavite_syntax::text::clamp_grapheme_boundary(&current_text, at)
                                 };
                                 CommittedSelection::new(clamp(s.anchor), clamp(s.head))
                             })
@@ -703,7 +700,7 @@ pub fn map_selections(
         offset = end;
     }
     let boundary = |at, affinity| {
-        let floor = flavite_editor::viewport::clamp_grapheme_boundary(text, at);
+        let floor = flavite_syntax::text::clamp_grapheme_boundary(text, at);
         if affinity == Right && floor < at.min(text.len()) {
             flavite_editor::viewport::next_grapheme_boundary(text, flavite_syntax::TextByte(floor))
                 .0
@@ -735,7 +732,7 @@ pub fn map_history_point(
     affinity: flavite_buffer::Affinity,
 ) -> usize {
     let mapped = flavite_buffer::selection::map_movement(at, movement, affinity);
-    let floor = flavite_editor::viewport::clamp_grapheme_boundary(text, mapped);
+    let floor = flavite_syntax::text::clamp_grapheme_boundary(text, mapped);
     if affinity == flavite_buffer::Affinity::Right && floor < mapped.min(text.len()) {
         flavite_editor::viewport::next_grapheme_boundary(text, flavite_syntax::TextByte(floor)).0
     } else {
@@ -781,15 +778,13 @@ pub fn reconcile_buffer_revisions(app: &mut App) {
                 .iter()
                 .map(|selection| {
                     CommittedSelection::new(
-                        flavite_editor::viewport::clamp_grapheme_boundary(&text, selection.anchor),
-                        flavite_editor::viewport::clamp_grapheme_boundary(&text, selection.head),
+                        flavite_syntax::text::clamp_grapheme_boundary(&text, selection.anchor),
+                        flavite_syntax::text::clamp_grapheme_boundary(&text, selection.head),
                     )
                 })
                 .collect();
-            interaction.viewport_anchor = flavite_editor::viewport::clamp_grapheme_boundary(
-                &text,
-                interaction.viewport_anchor,
-            );
+            interaction.viewport_anchor =
+                flavite_syntax::text::clamp_grapheme_boundary(&text, interaction.viewport_anchor);
             app.status = "Source changed; selections approximated".into();
             app.context_mode.notice(app.status.clone());
         }
@@ -837,8 +832,7 @@ pub fn apply_history_movement(
                 // published by the initiating view's handler; the passive
                 // view only avoids stale coordinates.
                 let text = view.text.materialize();
-                let clamp =
-                    |at: usize| flavite_editor::viewport::clamp_grapheme_boundary(&text, at);
+                let clamp = |at: usize| flavite_syntax::text::clamp_grapheme_boundary(&text, at);
                 interaction.selections = interaction
                     .selections
                     .iter()

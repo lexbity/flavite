@@ -9,8 +9,8 @@ description = "iced application (§4.1)"
 [dependencies]
 chrono = "0.4"
 arc-swap = { workspace = true }
-# iced/wgpu are permitted here (and in flavite-editor) only — §4.1/§10.2;
-# `cargo xtask arch check` enforces the layering rule transitively.
+# The GUI stack is permitted here and in flavite-editor (flavite-app launches
+# this shell via iced_winit) — `cargo xtask arch check` enforces it (§10.2).
 iced = { workspace = true, features = ["image-without-codecs"] }
 iced_winit = "=0.14.1"
 accesskit = "=0.25.2"

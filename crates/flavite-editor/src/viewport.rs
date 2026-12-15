@@ -95,22 +95,6 @@ pub fn accessible_character_lengths(text: &str) -> Vec<u8> {
     }
 }
 
-/// Clamp shaped glyph offsets to an extended grapheme boundary. Shapers can
-/// expose scalar offsets inside combining/emoji sequences.
-#[must_use]
-pub fn clamp_grapheme_boundary(text: &str, byte: usize) -> usize {
-    let byte = clamp_char_boundary(text, byte);
-    let mut cursor = unicode_segmentation::GraphemeCursor::new(byte, text.len(), true);
-    if cursor
-        .is_boundary(text, 0)
-        .expect("complete text supplies grapheme context")
-    {
-        byte
-    } else {
-        prev_grapheme_boundary(text, flavite_syntax::TextByte(byte)).0
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

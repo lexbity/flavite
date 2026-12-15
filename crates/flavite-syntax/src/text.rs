@@ -654,6 +654,27 @@ pub fn clamp_char_boundary(text: &str, byte: usize) -> usize {
     at
 }
 
+/// Clamp to the nearest extended grapheme boundary at or before `byte`.
+/// Shapers can expose scalar offsets inside combining/emoji sequences;
+/// caret admission clamps the same way.
+///
+/// # Panics
+/// Only if the pinned grapheme cursor reports incomplete context on a fully
+/// owned `&str` — treated as a defect, never as input.
+#[must_use]
+pub fn clamp_grapheme_boundary(text: &str, byte: usize) -> usize {
+    let byte = clamp_char_boundary(text, byte);
+    let mut cursor = unicode_segmentation::GraphemeCursor::new(byte, text.len(), true);
+    if cursor
+        .is_boundary(text, 0)
+        .expect("complete text supplies grapheme context")
+    {
+        byte
+    } else {
+        prev_grapheme_boundary(text, TextByte(byte)).0
+    }
+}
+
 /// Previous extended-grapheme boundary at or before `at`.
 ///
 /// Extended clusters (ZWJ/emoji sequences move as one) are the shared
@@ -1191,6 +1212,15 @@ mod tests {
         assert_eq!(clamp_char_boundary(text, 2), 1);
         assert_eq!(clamp_char_boundary(text, 5), 5);
         assert_eq!(clamp_char_boundary(text, 99), text.len());
+    }
+
+    #[test]
+    fn clamp_grapheme_boundary_snaps_down_to_cluster_start() {
+        let text = "a🧑🏽‍💻e\u{301}";
+        assert_eq!(clamp_grapheme_boundary(text, 1), 1);
+        assert_eq!(clamp_grapheme_boundary(text, 2), 1); // inside the ZWJ cluster
+        assert_eq!(clamp_grapheme_boundary(text, usize::MAX), text.len());
+        assert_eq!(clamp_grapheme_boundary("é", 1), 0); // inside a char, clamp to char boundary first
     }
 
     #[test]

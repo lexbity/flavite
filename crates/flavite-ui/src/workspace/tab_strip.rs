@@ -402,13 +402,24 @@ pub fn menu_entries(app: &App, group: GroupId, menu: StripMenu) -> Vec<MenuEntry
             action: menu_action(app, id),
         })
         .collect(),
-        StripMenu::Help => [("About Flavite", "help.about")]
-            .into_iter()
-            .map(|(label, id)| MenuEntry {
+        StripMenu::Help => {
+            let external = |label: &str, url: &str| MenuEntry {
                 label: label.into(),
-                action: menu_action(app, id),
-            })
-            .collect(),
+                action: Some(Message::OpenExternalUrl(url.to_owned())),
+            };
+            vec![
+                MenuEntry {
+                    label: "About Flavite".into(),
+                    action: menu_action(app, "help.about"),
+                },
+                external(
+                    "join the lexbyte community on discord",
+                    crate::host::dialogs::ABOUT_DISCORD,
+                ),
+                external("Flavite website", crate::host::dialogs::ABOUT_WEBSITE),
+                external("report an issue", crate::host::dialogs::ABOUT_REPORT_ISSUE),
+            ]
+        }
     }
 }
 

@@ -3,9 +3,9 @@
 
 use crate::{
     TypeMetrics,
-    viewport::clamp_grapheme_boundary,
     widget::{caret_position, shape_line_starts, shape_text},
 };
+use flavite_syntax::text::clamp_grapheme_boundary;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VerticalMotion {

@@ -25,7 +25,7 @@ There are two ways to use it:
 - **Rust toolchain** — pinned to `1.98.1` by `rust-toolchain.toml`; rustup installs it automatically on first build. MSRV is 1.90.0.
 - **`just`** — command runner for dev recipes (`apt install just` or `cargo install just`).
 - **Display + optionally GPU** — only for the desktop app. The CLI needs neither.
-- **Linux** — currently supported fully. macOS/Windows support is deferred (CI runs Linux only).
+- **Linux** — the shipped platform (AppImage/.deb/tarball; see [SETUP.md](SETUP.md#download-binaries)). macOS/Windows binaries are not shipped yet.
 
 ---
 
@@ -279,9 +279,17 @@ or selection changes or the mode exits. A temporary typing run is one Undo unit
 until a selection/motion, toolbar command, Escape, save, foreign edit, or exit
 ends the group; an idle pause alone does not split it. Different editor views
 cannot merge their typing runs. Mode state is transient and is not restored on
-restart. This interface currently uses the editor's single selection; multiple
-selections remain further specification work. Editing history is in memory and
-is distinct from the saved note snapshots in the History view.
+restart. The selection is a multi-member selection set (up to 10,000
+carets/ranges per view, each with its own anchor/head): Mod-click toggles
+carets, Mod-drag adds ranges, and every edit applies to all members
+atomically as one undo step. Beyond the basics above, Context Mode adds
+count prefixes, find-character (`f`), repeat-last (`.`), go-to-line, and
+the Transform (case/number/indentation), Lines (sort/join/dedupe/shuffle/
+move/align), and Surround menus, plus match-driven selection
+(select-matches, split, keep-matching) — see
+[APP-FEATURES.md](APP-FEATURES.md) for the full command reference.
+Editing history is in memory and is distinct from the saved note snapshots
+in the History view.
 
 ## Reading mode
 
@@ -334,7 +342,9 @@ core commands.
 
 ## Knowledge graph
 
-The graph view is a first-class workspace tab over the note-link network:
+The graph view is a first-class workspace tab: an interactive
+visualization of the vault's note-link network (data visualization over
+your notes), not just a list of links:
 
 - **Two renderers**, GPU (default) and software canvas, showing identical
   geometry. Backend selection: [SETUP.md → Graph backend](SETUP.md#graph-backend).

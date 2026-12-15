@@ -2,6 +2,9 @@
 #
 # Linux-only for now (product decision 2026-11-09): x86_64 + aarch64 glibc
 # tarballs, a .deb (nfpm), and a source PKGBUILD for the AUR (aur_sources).
+# The x86_64 AppImage is assembled OUTSIDE goreleaser (no AppImage format
+# here; goreleaser after-hooks run post-publish) — scripts/package-appimage.sh
+# packages the published tarball; release.yml wires it in.
 # macOS/Windows targets are added when the app supports those platforms.
 #
 # Builds use the `rust` builder (cargo zigbuild, pinned in release.yml) for
@@ -61,7 +64,7 @@ nfpms:
     maintainer: "prestin liu <liuprestin@gmail.com>"
     homepage: "https://github.com/lexbity/flavite"
     description: "A local-first, desktop Zettelkasten workspace for Markdown notes"
-    license: "MIT OR Apache-2.0"
+    license: "Apache-2.0"
     formats: [deb]
     section: editors
     priority: optional
@@ -99,7 +102,7 @@ aur_sources:
   - name: flavite
     homepage: "https://github.com/lexbity/flavite"
     description: "A local-first, desktop Zettelkasten workspace for Markdown notes"
-    license: "MIT OR Apache-2.0"
+    license: "Apache-2.0"
     maintainers:
       - "prestin liu <liuprestin@gmail.com>"
     private_key: "{{ .Env.AUR_KEY }}"

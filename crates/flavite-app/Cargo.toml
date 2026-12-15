@@ -13,8 +13,9 @@ name = "flavite"
 path = "src/main.rs"
 
 [dependencies]
-# The shell library (iced/winit are permitted only inside flavite-editor and
-# flavite-ui — §4.1/§10.2; `cargo xtask arch check` enforces this).
+# The shell library belongs to flavite-editor/flavite-ui; this binary is the
+# classified launcher (ui_crates in xtask/arch/crates.toml, §10.2 — enforced
+# by `cargo xtask arch check`).
 flavite-ui = { path = "../flavite-ui" }
 
 # Program adapter launched through the patched accessibility runtime (W01).

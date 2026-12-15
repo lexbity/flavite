@@ -847,7 +847,14 @@ fn seed_feux0003_x01_inputs(root: &Path) {
     seed_file(
         root,
         "crates/flavite-edit-context/src/text.rs",
-        "pub fn word_bounds(_: &str, _: usize) -> (usize, usize) { (0, 0) }\npub fn selected_characters(_: &str, _: (usize, usize)) -> usize { 0 }\npub fn clamp_grapheme_boundary(_: &str, _: usize) -> usize { 0 }\n",
+        "pub fn word_bounds(_: &str, _: usize) -> (usize, usize) { (0, 0) }\npub fn selected_characters(_: &str, _: (usize, usize)) -> usize { 0 }\n",
+    );
+
+    // Seed syntax text.rs (canonical clamp_grapheme_boundary home)
+    seed_file(
+        root,
+        "crates/flavite-syntax/src/text.rs",
+        "pub fn clamp_grapheme_boundary(_: &str, _: usize) -> usize { 0 }\n",
     );
 
     // Seed key.rs with the 35-position vocabulary

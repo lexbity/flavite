@@ -45,9 +45,9 @@ flavite-theme = "Theme package codec: parse browser .xpi themes, map them onto t
 flavite-settings = "Settings descriptors, registry, v2 TOML codec, and chord parsing — pure, IO-free (RFC-0007 S1)"
 flavite-cli = "Headless CLI; consumes flavite-api (D16 dogfood) (§4.1)"
 flavite-workspace = "IO-free workspace model: layout tree, tab groups, typed transactions, geometry (RFC-0003 D-02)"
-flavite-editor = "iced widget over EditorModel (iced permitted here and in flavite-ui only) (§4.1)"
+flavite-editor = "iced widget over EditorModel (GUI stack permitted here and in flavite-ui; launched by flavite-app — arch layering §10.2) (§4.1)"
 flavite-ui = "iced shell library: views, host catalog, adapters (§4.1; no binary)"
-flavite-app = "Desktop application entry point; binary `flavite` (RFC-0003 TD-02/W13)"
+flavite-app = "Desktop application entry point; binary `flavite`; thin launcher over flavite-ui via iced_winit (RFC-0003 TD-02/W13)"
 
 [edges]
 # Active internal edges for this checkout. A4 initially records the
@@ -154,29 +154,34 @@ active = [
 ]
 
 [layering]
-# Core-tier crates whose transitive closure of normal+build deps MUST NOT
-# contain any forbidden crate (§10.2 check 3).
-core_tier = [
-    "flavite-fs",
-    "flavite-syntax",
-    "flavite-encoding",
-    "flavite-text-search",
-    "flavite-index",
-    "flavite-buffer",
-    "flavite-vault",
-    "flavite-api",
-    "flavite-graph",
-    "flavite-graph-protocol",
-    "flavite-workspace",
-    "flavite-theme",
-    "flavite-cli",
-    "flavite-settings",
+# Every workspace crate NOT listed in ui_crates or exempt below is a
+# checked crate: its transitive closure over the FULL cargo-metadata
+# graph (workspace + all external packages, normal+build deps) MUST NOT
+# contain any forbidden crate (§10.2 check 3). The checked set is derived
+# from workspace membership, so a future crate cannot escape the gate by
+# omission — it is checked unless explicitly classified here.
+#
+# Forbidden in checked-crate transitive closure (patterns are exact names
+# or trailing-* prefixes; dev-deps are exempt but listed in the artifact).
+forbidden = [
+    "iced",
+    "iced_*",
+    "winit",
+    "wgpu",
+    "wgpu_*",
+    "accesskit",
+    "accesskit_*",
+    "cosmic-text",
+    "rfd",
 ]
-# Forbidden in core-tier transitive closure (normal+build deps only;
-# dev-deps are exempt but listed in the artifact).
-forbidden = ["iced", "iced_*", "winit", "wgpu", "cosmic-text"]
-# UI crates — the only crates that MAY depend on forbidden crates.
-ui_crates = ["flavite-editor", "flavite-ui"]
+# UI crates — the only shipped crates that MAY depend on forbidden crates.
+# flavite-app is the thin production launcher: it depends on iced_winit
+# solely to run flavite-ui's FlaviteProgram.
+ui_crates = ["flavite-editor", "flavite-ui", "flavite-app"]
+# Explicit exemptions, recorded here rather than by omission. xtask is
+# unshipped tooling; its S1 probes measure the pinned iced/cosmic-text
+# stack directly (xtask/Cargo.toml). Re-review if xtask ever ships code.
+exempt = ["xtask"]
 
 [first_party_externals]
 # External deps tracked as nodes in the crate graph (§10.2).
@@ -186,6 +191,7 @@ names = [
     "iced_winit",
     "accesskit",
     "accesskit_winit",
+    "rfd",
     "winit",
     "wgpu",
     "cosmic-text",
