@@ -1730,6 +1730,7 @@ dependencies = [
  "flavite-text-search",
  "getrandom 0.3.4",
  "hex",
+ "libc",
  "proptest",
  "rayon",
  "serde",

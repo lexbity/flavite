@@ -7,15 +7,19 @@
 //! 3. Root guard + UUID lock ordering per §4.13
 //!
 //! Key guarantees:
-//! - Lock and IPC artifacts live ONLY inside the vault's identity root
-//!   (`.flavite/identity/`), never in OS data dirs
+//! - Lock artifacts live ONLY inside the vault's identity root
+//!   (`.flavite/identity/`), never in OS data dirs. IPC endpoints are
+//!   *derived* from the vault-local logical path (abstract socket on
+//!   Linux, named pipe on Windows, short hashed socket in temp on other
+//!   Unix) because filesystem socket paths are length-limited
+//!   (`SUN_LEN`) — deep vault paths must still open.
 //! - Advisory locks die with the process (no stale locks)
 //! - Cross-machine concurrent writing is unsupported
 //! - Second instance focuses first and exits
 
 use crate::types::VaultIdentity;
 use flavite_fs::{FileLock, LockError};
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 use std::fs;
 use std::io;
 #[cfg(unix)]
@@ -73,7 +77,9 @@ struct ServerState {
     receiver: std::sync::Mutex<std::sync::mpsc::Receiver<String>>,
     shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
+    wake_abstract: Vec<u8>,
+    #[cfg(all(unix, not(target_os = "linux")))]
     wake_path: PathBuf,
     #[cfg(windows)]
     handle: usize,
@@ -83,10 +89,14 @@ impl Drop for ServerState {
     fn drop(&mut self) {
         self.shutdown
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         {
             // Wake the blocking accept with a self-connection; the thread
             // sees the shutdown flag and exits without forwarding.
+            let _ = connect_abstract(&self.wake_abstract);
+        }
+        #[cfg(all(unix, not(target_os = "linux")))]
+        {
             let _ = std::os::unix::net::UnixStream::connect(&self.wake_path);
         }
         #[cfg(windows)]
@@ -104,11 +114,121 @@ impl Drop for ServerState {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "linux")))]
         {
             let _ = fs::remove_file(&self.wake_path);
         }
     }
+}
+
+/// Short Unix socket endpoint for a logical IPC path (bugfix: socket
+/// paths are limited to ~108 bytes (`SUN_LEN`), which deep vault paths
+/// exceed — bind failed with "path must be shorter than SUN_LEN" when
+/// opening such vaults). The endpoint derives deterministically from the
+/// vault-local logical path, exactly like the Windows pipe name:
+///
+/// - Linux: an *abstract* socket (leading-NUL name) — no filesystem
+///   artifact at all, kernel-scoped, dies with the process. Std's
+///   Path-based bind/connect API rejects NUL-containing paths outright,
+///   so bind/connect go through raw `sockaddr_un` below.
+/// - Other Unix: a hashed short filename in the temp dir.
+#[cfg(target_os = "linux")]
+fn abstract_name_for(path: &Path) -> Vec<u8> {
+    let digest = blake3::hash(path.to_string_lossy().as_bytes());
+    let mut name = vec![0u8];
+    name.extend_from_slice(
+        format!("flavite-focus-{}", hex::encode(&digest.as_bytes()[..8])).as_bytes(),
+    );
+    name
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn socket_path_for(path: &Path) -> PathBuf {
+    let digest = blake3::hash(path.to_string_lossy().as_bytes());
+    let short = hex::encode(&digest.as_bytes()[..8]);
+    std::env::temp_dir().join(format!("flavite-focus-{short}.sock"))
+}
+
+/// Build a `sockaddr_un` for an abstract name (leading NUL included in
+/// `name`). Returns (addr, len) for bind/connect.
+#[cfg(target_os = "linux")]
+fn abstract_addr(name: &[u8]) -> (libc::sockaddr_un, libc::socklen_t) {
+    // SAFETY: sockaddr_un is plain-old-data; zeroed is valid, fields set
+    // fully below before any syscall use. `name` is ≤ 108-2 bytes by
+    // construction (fixed prefix + 16 hex chars), well under sun_path.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let path_capacity = addr.sun_path.len();
+    let copied = name.len().min(path_capacity);
+    // SAFETY: `name` outlives the copy; `sun_path` has `path_capacity`
+    // bytes and `copied <= path_capacity`; the destination is writable.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            name.as_ptr(),
+            addr.sun_path.as_mut_ptr().cast::<u8>(),
+            copied,
+        );
+    }
+    let len = (std::mem::offset_of!(libc::sockaddr_un, sun_path) + copied) as libc::socklen_t;
+    (addr, len)
+}
+
+/// Bind an abstract stream socket and wrap it as a `UnixListener`.
+#[cfg(target_os = "linux")]
+fn bind_abstract(name: &[u8]) -> io::Result<std::os::unix::net::UnixListener> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: plain syscall with scalar args; fd closed on every error path.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let (addr, len) = abstract_addr(name);
+    // SAFETY: `addr`/`len` from abstract_addr describe the abstract name;
+    // the struct outlives the call.
+    let rc = unsafe { libc::bind(fd, std::ptr::addr_of!(addr).cast(), len) };
+    if rc != 0 {
+        let error = io::Error::last_os_error();
+        // SAFETY: owned fd, closed exactly once here.
+        unsafe {
+            _ = libc::close(fd);
+        }
+        return Err(error);
+    }
+    // SAFETY: owned fd; backlog 128 matches std's default-ish accept queue.
+    if unsafe { libc::listen(fd, 128) } != 0 {
+        let error = io::Error::last_os_error();
+        // SAFETY: owned fd, closed exactly once here.
+        unsafe {
+            _ = libc::close(fd);
+        }
+        return Err(error);
+    }
+    // SAFETY: `fd` is a live, listening socket owned from here on.
+    Ok(unsafe { std::os::unix::net::UnixListener::from_raw_fd(fd) })
+}
+
+/// Connect to an abstract stream socket.
+#[cfg(target_os = "linux")]
+fn connect_abstract(name: &[u8]) -> io::Result<std::os::unix::net::UnixStream> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: plain syscall with scalar args; fd closed on error path.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let (addr, len) = abstract_addr(name);
+    // SAFETY: see bind_abstract.
+    let rc = unsafe { libc::connect(fd, std::ptr::addr_of!(addr).cast(), len) };
+    if rc != 0 {
+        let error = io::Error::last_os_error();
+        // SAFETY: owned fd, closed exactly once here.
+        unsafe {
+            _ = libc::close(fd);
+        }
+        return Err(error);
+    }
+    // SAFETY: `fd` is a live connected socket owned from here on.
+    Ok(unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) })
 }
 
 /// Deterministic pipe name for an IPC endpoint path:
@@ -157,10 +277,16 @@ impl FocusIpc {
     /// a self-connect (see `ServerState` Drop).
     #[cfg(unix)]
     fn create_server(path: PathBuf) -> InstanceResult<Self> {
-        // Remove any existing socket file
-        let _ = fs::remove_file(&path);
-
-        let listener = std::os::unix::net::UnixListener::bind(&path)?;
+        // Bind the derived short endpoint (never the logical path — it
+        // can exceed SUN_LEN for deep vaults).
+        #[cfg(target_os = "linux")]
+        let listener = bind_abstract(&abstract_name_for(&path))?;
+        #[cfg(all(unix, not(target_os = "linux")))]
+        let listener = {
+            let endpoint = socket_path_for(&path);
+            let _ = fs::remove_file(&endpoint);
+            std::os::unix::net::UnixListener::bind(&endpoint)?
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         let shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let thread_shutdown = shutdown.clone();
@@ -212,7 +338,10 @@ impl FocusIpc {
                 receiver: std::sync::Mutex::new(rx),
                 shutdown,
                 thread: Some(thread),
-                wake_path: path,
+                #[cfg(target_os = "linux")]
+                wake_abstract: abstract_name_for(&path),
+                #[cfg(all(unix, not(target_os = "linux")))]
+                wake_path: socket_path_for(&path),
             }),
         })
     }
@@ -421,9 +550,34 @@ impl FocusIpc {
             ));
         }
 
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         {
-            let mut socket = std::os::unix::net::UnixStream::connect(&self.path)?;
+            let mut socket = connect_abstract(&abstract_name_for(&self.path)).map_err(|error| {
+                // No listener on an abstract name surfaces as ECONNREFUSED
+                // (ENOENT on some kernels) — either means no instance.
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) {
+                    InstanceError::IpcConnectionFailed("No existing instance".to_string())
+                } else {
+                    InstanceError::Io(error)
+                }
+            })?;
+            socket.write_all(b"FOCUS")?;
+            Ok(())
+        }
+
+        #[cfg(all(unix, not(target_os = "linux")))]
+        {
+            let mut socket = std::os::unix::net::UnixStream::connect(&socket_path_for(&self.path))
+                .map_err(|error| {
+                    if error.kind() == io::ErrorKind::NotFound {
+                        InstanceError::IpcConnectionFailed("No existing instance".to_string())
+                    } else {
+                        InstanceError::Io(error)
+                    }
+                })?;
             socket.write_all(b"FOCUS")?;
             Ok(())
         }
@@ -492,19 +646,11 @@ impl InstanceManager {
     pub fn try_focus_existing(identity: &VaultIdentity) -> InstanceResult<()> {
         let ipc_path = crate::identity::instance_ipc_path(&identity.root, identity.uuid);
 
-        // Check if IPC endpoint exists (Unix socket file). On Windows the
-        // endpoint is a named pipe, not a filesystem path — existence is
-        // proven by connecting, and `send_focus_pipe` maps not-found to
-        // the same typed refusal.
-        #[cfg(unix)]
-        {
-            if !ipc_path.exists() {
-                return Err(InstanceError::IpcConnectionFailed(
-                    "No existing instance".to_string(),
-                ));
-            }
-        }
-
+        // Existence is proven by connecting on every platform: the Unix
+        // endpoint is a derived short name (abstract socket on Linux —
+        // its logical path may not exist as a file at all and can exceed
+        // SUN_LEN), and both transports map not-found to the same typed
+        // "No existing instance" refusal.
         let ipc = FocusIpc::new(ipc_path, false)?;
         ipc.send_focus()
     }

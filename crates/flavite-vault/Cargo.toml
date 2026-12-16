@@ -57,6 +57,11 @@ tempfile = { workspace = true }
 proptest = { workspace = true }
 flavite-fs = { path = "../flavite-fs", features = ["fault"] }
 
+# Linux abstract-socket bind/connect for the focus IPC (std's Path-based
+# API rejects the leading-NUL abstract name outright).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [features]
 default = []
 fault = ["flavite-fs/fault"]

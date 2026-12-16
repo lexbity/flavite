@@ -68,6 +68,31 @@ fn wait_for_focus(server: &FocusIpc) -> Vec<String> {
     }
 }
 
+/// Regression (SUN_LEN): a vault deep enough that the logical IPC path
+/// exceeds the ~108-byte socket limit must still open — the endpoint is
+/// derived short (abstract socket on Linux), never the logical path.
+#[cfg(unix)]
+#[test]
+fn focus_ipc_roundtrip_with_long_vault_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let deep = dir.path().join("a".repeat(90)).join("b".repeat(30));
+    std::fs::create_dir_all(&deep).unwrap();
+    let identity = VaultIdentity::new(uuid::Uuid::new_v4(), deep.clone(), vec![1, 2, 3]);
+    let ipc_path = flavite_vault::identity::instance_ipc_path(&identity.root, identity.uuid);
+    assert!(
+        ipc_path.to_string_lossy().len() > 108,
+        "test precondition: logical path {ipc_path:?} must exceed SUN_LEN"
+    );
+    std::fs::create_dir_all(ipc_path.parent().unwrap()).unwrap();
+
+    let server = FocusIpc::new(ipc_path.clone(), true).expect("server binds despite long path");
+    let client = FocusIpc::new(ipc_path, false).expect("client");
+    client
+        .send_focus()
+        .expect("focus sent over derived endpoint");
+    assert_eq!(wait_for_focus(&server), vec!["FOCUS".to_string()]);
+}
+
 /// Leak/reap cycle (spec R-9, weaker locked form): 50 create/drop cycles
 /// each completing well under a second proves Drop joins the acceptor
 /// thread instead of leaking it (a leaked thread would hang the join of
