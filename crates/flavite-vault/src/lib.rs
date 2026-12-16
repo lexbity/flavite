@@ -1,4 +1,7 @@
-#![forbid(unsafe_code)]
+// `unsafe_code` is denied crate-wide; the single scoped exception is
+// `text_worker::job` (Windows Job Object spawn for the regex helper,
+// spec Slice 5), which carries its own allow + SAFETY comments.
+#![deny(unsafe_code)]
 
 //! Tier 1 — durability-critical. Headless `Session` owning `BufferManager`
 //! and pending operations; `VaultActor` (watcher, write tokens, journal,
@@ -16,6 +19,9 @@ pub mod encoding;
 pub mod glob;
 pub mod history;
 pub mod identity;
+// Second scoped unsafe exception: the Windows named-pipe focus IPC in
+// `instance` (spec Slice 5 pull-forward of D-8; Slice 6 owns the rest).
+#[allow(unsafe_code)]
 pub mod instance;
 pub mod journal;
 pub mod link;

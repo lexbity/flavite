@@ -47,11 +47,46 @@ fn focus_ipc_server_client_roundtrip() {
     assert!(client.check_focus().unwrap().is_empty());
     client.send_focus().expect("focus sent");
 
-    // Server-side non-blocking accept observes the FOCUS message.
-    let messages = server.check_focus().expect("check");
+    // The acceptor thread forwards asynchronously: poll (bounded) until
+    // the FOCUS lands, exactly as a UI pump would across frames.
+    let messages = wait_for_focus(&server);
     assert_eq!(messages, vec!["FOCUS".to_string()]);
     // Draining again yields nothing.
     assert!(server.check_focus().unwrap().is_empty());
+}
+
+/// Poll `check_focus` until a message arrives or the deadline passes
+/// (2 s) — the server thread forwards off-thread on both transports.
+fn wait_for_focus(server: &FocusIpc) -> Vec<String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let messages = server.check_focus().expect("check focus");
+        if !messages.is_empty() || std::time::Instant::now() >= deadline {
+            return messages;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Leak/reap cycle (spec R-9, weaker locked form): 50 create/drop cycles
+/// each completing well under a second proves Drop joins the acceptor
+/// thread instead of leaking it (a leaked thread would hang the join of
+/// a later cycle or accumulate blocked accepts). The strong thread-count
+/// assertion is Slice 8's windows-leg job.
+#[test]
+fn focus_ipc_create_drop_cycles_complete_promptly() {
+    let dir = tempfile::tempdir().unwrap();
+    for index in 0..50 {
+        let path = dir.path().join(format!("focus-{index}.sock"));
+        let server = FocusIpc::new(path, true).expect("server");
+        let started = std::time::Instant::now();
+        drop(server);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "cycle {index}: drop took {:?} (acceptor thread leaked?)",
+            started.elapsed()
+        );
+    }
 }
 
 #[test]
@@ -82,8 +117,16 @@ fn instance_manager_focus_and_running_detection() {
     let manager = InstanceManager::new(identity.clone()).expect("manager");
     // The manager holds the IPC endpoint, so focusing succeeds.
     assert!(InstanceManager::try_focus_existing(&identity).is_ok());
-    // The server observes the focus message from the real client.
-    let messages = manager.check_focus().expect("check focus");
+    // The server observes the focus message from the real client
+    // (forwarded by the acceptor thread; poll like a UI pump would).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let messages = loop {
+        let messages = manager.check_focus().expect("check focus");
+        if !messages.is_empty() || std::time::Instant::now() >= deadline {
+            break messages;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
     assert_eq!(messages, vec!["FOCUS".to_string()]);
 
     // A fresh identity has no endpoint: focus refuses.

@@ -259,6 +259,19 @@ fn finish_pass(snapshot: &TextSnapshot, text: &str, pass: EventPass) -> FinishPa
             }
         }
     }
+    // Overlapping scan ranges (event-pass artifacts around tables and
+    // malformed links) can emit the exact same span twice; a span
+    // identity is a set member, never a multiset — deduplicate exact
+    // duplicates, preserving first-occurrence order (fuzz parity crash
+    // ee35fe8e: identical link/tag spans emitted back-to-back).
+    let mut seen_links = std::collections::HashSet::new();
+    links.retain(|link| {
+        seen_links.insert((link.span.start.0, link.span.end.0, link.target_raw.clone()))
+    });
+    let mut seen_tags = std::collections::HashSet::new();
+    tags.retain(|span| seen_tags.insert((span.start.0, span.end.0)));
+    let mut seen_blocks = std::collections::HashSet::new();
+    block_ids.retain(|span| seen_blocks.insert((span.start.0, span.end.0)));
     (links, tags, block_ids, pass.headings, mask)
 }
 
@@ -322,6 +335,56 @@ mod tests {
             );
         }
         assert!(!result.links[0].is_embed);
+    }
+
+    /// Regression (fuzz parity crash ee35fe8e): overlapping event-pass
+    /// scan ranges emitted exact-duplicate link/tag spans. Neither the
+    /// whole-document bridge nor the segment cache may ever produce a
+    /// duplicate span identity.
+    #[test]
+    fn duplicate_scan_range_spans_are_deduplicated() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/parity_crash_duplicate_ranges.md"
+        ))
+        .expect("crash fixture readable");
+        let parsed = parse_normalized(&text).expect("fixture parses");
+        let mut seen = std::collections::HashSet::new();
+        for link in &parsed.links {
+            assert!(
+                seen.insert((link.span.start.0, link.span.end.0, link.target_raw.clone())),
+                "duplicate link span emitted: {link:?}"
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        for tag in &parsed.tags {
+            assert!(
+                seen.insert((tag.start.0, tag.end.0)),
+                "duplicate tag span emitted: {tag:?}"
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        for block in &parsed.block_ids {
+            assert!(
+                seen.insert((block.start.0, block.end.0)),
+                "duplicate block-id span emitted: {block:?}"
+            );
+        }
+        // The segment cache over the same document agrees (no duplicates
+        // introduced by segmentation either).
+        let mut index = crate::segment::SegmentIndex::new();
+        index.sync(&text, None);
+        let (links, tags, blocks) = index.spans();
+        let mut seen = std::collections::HashSet::new();
+        for link in &links {
+            assert!(
+                seen.insert((link.span.start.0, link.span.end.0, link.target_raw.clone())),
+                "segment cache duplicate link: {link:?}"
+            );
+        }
+        assert_eq!(links.len(), parsed.links.len());
+        assert_eq!(tags.len(), parsed.tags.len());
+        assert_eq!(blocks.len(), parsed.block_ids.len());
     }
 
     #[test]

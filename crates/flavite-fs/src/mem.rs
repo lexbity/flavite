@@ -514,13 +514,13 @@ impl Fs for MemFs {
     fn encode_path_key(&self, path: &Path) -> Result<Vec<u8>> {
         let normalized =
             crate::path::validate_vault_relative(path).map_err(FsError::InvalidPath)?;
-        // Portable, reversible UTF-8 encoding: each normalized component is
-        // length-prefixed, preserving the historical MemFs PathKey format.
+        // Folded identity (D-6), encoded in MemFs's historical
+        // length-prefixed component format: storage itself stays
+        // case-sensitive (MemFs models a case-sensitive filesystem, so
+        // `A.md`/`a.md` remain distinct files); only the *key* folds.
+        let folded = crate::path::fold_path_key(&normalized);
         let mut out = Vec::new();
-        for s in normalized
-            .split('/')
-            .filter(|component| !component.is_empty())
-        {
+        for s in folded.split('/').filter(|component| !component.is_empty()) {
             let bytes = s.as_bytes();
             out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             out.extend_from_slice(bytes);

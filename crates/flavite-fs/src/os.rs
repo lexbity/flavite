@@ -157,8 +157,9 @@ impl Fs for OsFs {
     }
 
     fn encode_path_key(&self, path: &Path) -> Result<Vec<u8>> {
+        // Folded identity (D-6): validate (NFC display) → fold → bytes.
         validate_vault_relative(path)
-            .map(String::into_bytes)
+            .map(|display| crate::path::fold_path_key(&display).into_bytes())
             .map_err(FsError::InvalidPath)
     }
 

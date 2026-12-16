@@ -113,6 +113,11 @@ pub struct ScanResult {
     pub total: u32,
     pub full_scan: bool,
     pub complete: bool,
+    /// Display-path pairs whose folded keys collide (spec D-6): excluded
+    /// from this scan entirely (never indexed), recorded for doctor.
+    /// Sorted, deterministic; each pair is `[first, colliding]` in
+    /// display-sorted order.
+    pub case_collisions: Vec<[String; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,12 +234,17 @@ pub fn scan(
     } else {
         walk_paths(fs, root, job.ignore_globs)
     };
+    // Case-collision pre-filter (spec D-6): paths folding to the same key
+    // are excluded from the scan (both/all of them) before any observation
+    // or emission, so no collided pair can enter the index from this scan.
+    let (paths, case_collisions) = filter_case_collisions(fs, root, paths);
     let mut emitter = Emitter::new(
         job.id,
         ScanResult {
             total: paths.len().min(u32::MAX as usize) as u32,
             incomplete: traversal_incomplete,
             full_scan,
+            case_collisions,
             ..ScanResult::default()
         },
         progress,
@@ -528,6 +538,64 @@ impl<'p> Emitter<'p> {
     fn into_result(self) -> ScanResult {
         self.result
     }
+}
+
+/// Exclude paths whose folded keys collide with another scanned path
+/// (spec D-6). Grouping is by the full folded relative key, which subsumes
+/// same-parent sibling collisions (and cross-directory fold collisions,
+/// which are the same file on case-insensitive volumes). Paths whose key
+/// cannot be encoded pass through untouched — `observe_path` owns their
+/// Incomplete handling. Returns the retained paths (input order preserved)
+/// plus sorted `[first, colliding]` display pairs.
+fn filter_case_collisions(
+    fs: &dyn Fs,
+    root: &Path,
+    paths: Vec<PathBuf>,
+) -> (Vec<PathBuf>, Vec<[String; 2]>) {
+    let mut by_key: std::collections::HashMap<Vec<u8>, Vec<PathBuf>> =
+        std::collections::HashMap::new();
+    for path in &paths {
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        if let Ok(key) = fs.encode_path_key(relative) {
+            by_key.entry(key).or_default().push(path.clone());
+        }
+    }
+    let mut collided: HashSet<PathBuf> = HashSet::new();
+    let mut pairs: Vec<[String; 2]> = Vec::new();
+    for group in by_key.values() {
+        let mut uniq: Vec<&PathBuf> = Vec::new();
+        for path in group {
+            if !uniq.contains(&path) {
+                uniq.push(path);
+            }
+        }
+        if uniq.len() < 2 {
+            continue;
+        }
+        let mut displays: Vec<String> = uniq
+            .iter()
+            .map(|path| {
+                path.strip_prefix(root)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        displays.sort();
+        displays.dedup();
+        for other in displays.iter().skip(1) {
+            pairs.push([displays[0].clone(), other.clone()]);
+        }
+        collided.extend(uniq.iter().map(|path| (*path).clone()));
+    }
+    pairs.sort();
+    let retained = paths
+        .into_iter()
+        .filter(|path| !collided.contains(path))
+        .collect();
+    (retained, pairs)
 }
 
 fn walk_paths(fs: &dyn Fs, root: &Path, ignore_globs: &[String]) -> (Vec<PathBuf>, bool) {

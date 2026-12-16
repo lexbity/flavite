@@ -15,8 +15,11 @@
 
 use crate::types::VaultIdentity;
 use flavite_fs::{FileLock, LockError};
+#[cfg(unix)]
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io;
+#[cfg(unix)]
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -57,10 +60,72 @@ pub enum InstanceError {
 /// Type alias for instance results.
 pub type InstanceResult<T> = Result<T, InstanceError>;
 
+/// Server-side focus endpoint state, both transports (spec D-8 thread +
+/// channel convergence, completed in Slice 6): a dedicated thread
+/// accept-loops (Unix socket / Windows named pipe) and forwards exact
+/// `FOCUS` tokens into a channel drained by `check_focus`. Shutdown:
+/// set the flag, wake the blocked accept/connect (self-connect on Unix,
+/// `CancelIoEx` on Windows), join. On Unix the socket file is removed
+/// *after* the join, in this Drop — removing it earlier (the old
+/// `FocusIpc` Drop order) would strand the acceptor thread.
+#[derive(Debug)]
+struct ServerState {
+    receiver: std::sync::Mutex<std::sync::mpsc::Receiver<String>>,
+    shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    #[cfg(unix)]
+    wake_path: PathBuf,
+    #[cfg(windows)]
+    handle: usize,
+}
+
+impl Drop for ServerState {
+    fn drop(&mut self) {
+        self.shutdown
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(unix)]
+        {
+            // Wake the blocking accept with a self-connection; the thread
+            // sees the shutdown flag and exits without forwarding.
+            let _ = std::os::unix::net::UnixStream::connect(&self.wake_path);
+        }
+        #[cfg(windows)]
+        {
+            // SAFETY: `handle` is the live pipe handle also used by the
+            // server thread; CancelIoEx is thread-safe and merely
+            // cancels its pending connect/read.
+            unsafe {
+                _ = windows_sys::Win32::System::IO::CancelIoEx(
+                    self.handle as windows_sys::Win32::Foundation::HANDLE,
+                    std::ptr::null_mut(),
+                );
+            }
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        #[cfg(unix)]
+        {
+            let _ = fs::remove_file(&self.wake_path);
+        }
+    }
+}
+
+/// Deterministic pipe name for an IPC endpoint path:
+/// `\\.\pipe\flavite-<blake3(path)[..8] hex>`. Both ends derive it from
+/// the same vault-local path (itself UUID-derived), so no API change is
+/// needed for the Windows transport.
+#[cfg(windows)]
+fn pipe_name_for(path: &Path) -> String {
+    let digest = blake3::hash(path.to_string_lossy().as_bytes());
+    format!(r"\\.\pipe\flavite-{}", hex::encode(&digest.as_bytes()[..8]))
+}
+
 /// IPC mechanism for focusing the first instance.
 ///
-/// On Unix: Unix domain socket.
-/// On Windows: Named pipe.
+/// On Unix: Unix domain socket at `path`.
+/// On Windows: named pipe (name derived from `path`, see `pipe_name_for`;
+/// the path itself is not a filesystem endpoint there).
 ///
 /// The message is simply "FOCUS" to bring the first instance to the front.
 #[derive(Debug)]
@@ -69,12 +134,9 @@ pub struct FocusIpc {
     path: PathBuf,
     /// Whether this is the server (first instance).
     is_server: bool,
-    #[cfg(unix)]
-    /// For Unix: server socket listener.
-    _server: Option<std::os::unix::net::UnixListener>,
-    #[cfg(windows)]
-    /// For Windows: named pipe.
-    _pipe: Option<windows_sys::HANDLE>,
+    /// Server state (server only; both transports share the
+    /// thread + channel shape).
+    server: Option<ServerState>,
 }
 
 impl FocusIpc {
@@ -90,22 +152,68 @@ impl FocusIpc {
         }
     }
 
-    /// Create a server endpoint.
+    /// Create a server endpoint (Unix): bind the socket and spawn the
+    /// acceptor thread. The listener is blocking; shutdown wakes it via
+    /// a self-connect (see `ServerState` Drop).
     #[cfg(unix)]
     fn create_server(path: PathBuf) -> InstanceResult<Self> {
         // Remove any existing socket file
         let _ = fs::remove_file(&path);
 
-        // Create the socket
         let listener = std::os::unix::net::UnixListener::bind(&path)?;
-
-        // Set non-blocking mode for the listener
-        listener.set_nonblocking(true)?;
-
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread_shutdown = shutdown.clone();
+        let thread = std::thread::Builder::new()
+            .name("flavite-focus-sock".into())
+            .spawn(move || {
+                while !thread_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _addr)) => {
+                            if thread_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+                                break;
+                            }
+                            // Read to EOF (client closes after writing),
+                            // capped: anything beyond the token is ignored
+                            // by the exact-equality check below.
+                            let mut buf = Vec::new();
+                            let mut chunk = [0u8; 64];
+                            loop {
+                                match stream.read(&mut chunk) {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        buf.extend_from_slice(&chunk[..n]);
+                                        if buf.len() > 64 {
+                                            break;
+                                        }
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                            if buf == b"FOCUS" {
+                                let _ = tx.send("FOCUS".to_string());
+                            }
+                        }
+                        Err(_) => {
+                            if thread_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                    }
+                }
+                // `listener` drops here, at thread exit.
+            })
+            .map_err(InstanceError::Io)?;
         Ok(Self {
-            path,
+            path: path.clone(),
             is_server: true,
-            _server: Some(listener),
+            server: Some(ServerState {
+                receiver: std::sync::Mutex::new(rx),
+                shutdown,
+                thread: Some(thread),
+                wake_path: path,
+            }),
         })
     }
 
@@ -115,8 +223,194 @@ impl FocusIpc {
         Ok(Self {
             path,
             is_server: false,
-            _server: None,
+            server: None,
         })
+    }
+
+    /// Create the Windows named-pipe server: creates the pipe, spawns the
+    /// accept thread. The pipe accepts one instance at a time (max
+    /// instances = 1): a second server in the same vault fails creation,
+    /// which the UUID lock already prevents in production.
+    #[cfg(windows)]
+    fn create_server(path: PathBuf) -> InstanceResult<Self> {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+        use windows_sys::Win32::System::Pipes::{
+            CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+        };
+        let name = pipe_name_for(&path);
+        let mut wide: Vec<u16> = name.encode_utf16().collect();
+        wide.push(0);
+        // SAFETY: `wide` is NUL-terminated and outlives the call; null
+        // security attributes are valid.
+        let handle = unsafe {
+            CreateNamedPipeW(
+                wide.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                0,
+                0,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error().into());
+        }
+        let handle_usize = handle as usize;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread_shutdown = shutdown.clone();
+        let thread = std::thread::Builder::new()
+            .name("flavite-focus-pipe".into())
+            .spawn(move || {
+                use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+                use windows_sys::Win32::Storage::FileSystem::ReadFile;
+                use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, DisconnectNamedPipe};
+                const ERROR_PIPE_CONNECTED: i32 = 535;
+                // SAFETY: the thread is the handle's sole I/O user from
+                // here to the close at exit; Drop only cancels I/O.
+                let handle = handle_usize as HANDLE;
+                while !thread_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+                    // SAFETY: live owned pipe handle; null overlapped is
+                    // valid for a PIPE_WAIT synchronous pipe.
+                    let connected = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) };
+                    if connected == 0 {
+                        let code = io::Error::last_os_error().raw_os_error();
+                        if code != Some(ERROR_PIPE_CONNECTED) {
+                            if thread_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                            continue;
+                        }
+                    }
+                    let mut buf = [0u8; 64];
+                    let mut read: u32 = 0;
+                    // SAFETY: `buf` is writable and outlives the call.
+                    let ok = unsafe {
+                        ReadFile(
+                            handle,
+                            buf.as_mut_ptr(),
+                            buf.len() as u32,
+                            &mut read,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    // Only the exact protocol token is forwarded — pipe
+                    // contents are never trusted beyond this equality.
+                    if ok != 0 && read == 5 && &buf[..5] == b"FOCUS" {
+                        let _ = tx.send("FOCUS".to_string());
+                    }
+                    // SAFETY: valid on a connected pipe instance.
+                    unsafe {
+                        _ = DisconnectNamedPipe(handle);
+                    }
+                }
+                // SAFETY: sole owner closes exactly once at thread exit.
+                unsafe {
+                    _ = CloseHandle(handle);
+                }
+            })
+            .map_err(InstanceError::Io)?;
+        Ok(Self {
+            path,
+            is_server: true,
+            server: Some(ServerState {
+                receiver: std::sync::Mutex::new(rx),
+                shutdown,
+                thread: Some(thread),
+                handle: handle_usize,
+            }),
+        })
+    }
+
+    /// Create a client endpoint (Windows: stateless; the pipe is
+    /// contacted at `send_focus` time).
+    #[cfg(windows)]
+    fn create_client(path: PathBuf) -> InstanceResult<Self> {
+        Ok(Self {
+            path,
+            is_server: false,
+            server: None,
+        })
+    }
+
+    /// Windows client: connect to the named pipe (retrying briefly on
+    /// `ERROR_PIPE_BUSY`, mapping `ERROR_FILE_NOT_FOUND` to the typed
+    /// no-instance refusal) and write the exact `FOCUS` token.
+    #[cfg(windows)]
+    fn send_focus_pipe(path: &Path) -> InstanceResult<()> {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{CreateFileW, WriteFile};
+        use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+        const ERROR_FILE_NOT_FOUND: i32 = 2;
+        const ERROR_PIPE_BUSY: i32 = 231;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const OPEN_EXISTING: u32 = 3;
+        let name = pipe_name_for(path);
+        let mut wide: Vec<u16> = name.encode_utf16().collect();
+        wide.push(0);
+        let mut handle = INVALID_HANDLE_VALUE;
+        for _attempt in 0..5 {
+            // SAFETY: `wide` is NUL-terminated and outlives the call.
+            handle = unsafe {
+                CreateFileW(
+                    wide.as_ptr(),
+                    GENERIC_WRITE,
+                    0,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            if handle != INVALID_HANDLE_VALUE {
+                break;
+            }
+            match io::Error::last_os_error().raw_os_error() {
+                Some(ERROR_FILE_NOT_FOUND) => {
+                    return Err(InstanceError::IpcConnectionFailed(
+                        "No existing instance".to_string(),
+                    ));
+                }
+                Some(ERROR_PIPE_BUSY) => {
+                    // SAFETY: `wide` outlives the call.
+                    unsafe {
+                        _ = WaitNamedPipeW(wide.as_ptr(), 50);
+                    }
+                }
+                _ => return Err(io::Error::last_os_error().into()),
+            }
+        }
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(InstanceError::IpcConnectionFailed(
+                "pipe busy: no existing instance accepted the connection".to_string(),
+            ));
+        }
+        let mut written: u32 = 0;
+        // SAFETY: `handle` is a live connected pipe; buffer outlives call.
+        let ok = unsafe {
+            WriteFile(
+                handle,
+                b"FOCUS".as_ptr(),
+                5,
+                &mut written,
+                std::ptr::null_mut(),
+            )
+        };
+        let write_error = (ok == 0).then(io::Error::last_os_error);
+        // SAFETY: owned handle, closed exactly once here.
+        unsafe {
+            _ = CloseHandle(handle);
+        }
+        match write_error {
+            None => Ok(()),
+            Some(error) => Err(InstanceError::IpcConnectionFailed(format!(
+                "IPC write failed: {error}"
+            ))),
+        }
     }
 
     /// Send a focus message to the first instance.
@@ -136,66 +430,34 @@ impl FocusIpc {
 
         #[cfg(windows)]
         {
-            // Placeholder for Windows
-            Err(InstanceError::IpcConnectionFailed(
-                "Windows IPC not yet implemented".to_string(),
-            ))
+            Self::send_focus_pipe(&self.path)
         }
     }
 
-    /// Check for incoming focus messages (non-blocking).
+    /// Check for incoming focus messages (non-blocking): drains the
+    /// server thread's channel. Both transports converge here — the
+    /// acceptor thread owns all blocking I/O.
     pub fn check_focus(&self) -> InstanceResult<Vec<String>> {
         if !self.is_server {
             return Ok(vec![]);
         }
-
-        #[cfg(unix)]
-        {
-            if let Some(listener) = &self._server {
+        match &self.server {
+            Some(server) => {
+                let receiver = server.receiver.lock().unwrap();
                 let mut messages = Vec::new();
-
-                loop {
-                    match listener.accept() {
-                        Ok((mut stream, _addr)) => {
-                            let mut buf = [0u8; 1024];
-                            match stream.read(&mut buf) {
-                                Ok(n) if n > 0 => {
-                                    let msg = String::from_utf8_lossy(&buf[..n]).to_string();
-                                    if msg == "FOCUS" {
-                                        messages.push(msg);
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            break;
-                        }
-                        Err(_) => {
-                            break;
-                        }
-                    }
+                while let Ok(message) = receiver.try_recv() {
+                    messages.push(message);
                 }
-
                 Ok(messages)
-            } else {
-                Ok(vec![])
             }
-        }
-
-        #[cfg(windows)]
-        {
-            Ok(vec![])
+            None => Ok(vec![]),
         }
     }
 }
 
-impl Drop for FocusIpc {
-    fn drop(&mut self) {
-        // Clean up the IPC endpoint
-        let _ = fs::remove_file(&self.path);
-    }
-}
+// No `Drop for FocusIpc`: endpoint cleanup (Unix socket-file removal)
+// happens in `ServerState::drop` AFTER the acceptor thread joins —
+// removing the socket file first would strand a blocked accept().
 
 /// Single-instance manager.
 ///
@@ -230,11 +492,17 @@ impl InstanceManager {
     pub fn try_focus_existing(identity: &VaultIdentity) -> InstanceResult<()> {
         let ipc_path = crate::identity::instance_ipc_path(&identity.root, identity.uuid);
 
-        // Check if IPC endpoint exists
-        if !ipc_path.exists() {
-            return Err(InstanceError::IpcConnectionFailed(
-                "No existing instance".to_string(),
-            ));
+        // Check if IPC endpoint exists (Unix socket file). On Windows the
+        // endpoint is a named pipe, not a filesystem path — existence is
+        // proven by connecting, and `send_focus_pipe` maps not-found to
+        // the same typed refusal.
+        #[cfg(unix)]
+        {
+            if !ipc_path.exists() {
+                return Err(InstanceError::IpcConnectionFailed(
+                    "No existing instance".to_string(),
+                ));
+            }
         }
 
         let ipc = FocusIpc::new(ipc_path, false)?;
@@ -276,7 +544,7 @@ fn lock_is_held(path: &Path) -> bool {
 /// Check if an instance is already running for a vault.
 ///
 /// Lock *presence* means nothing since D-4 (empty lock files persist);
-/// only a currently-held OS lock counts, probed via [`lock_is_held`].
+/// only a currently-held OS lock counts, probed via `lock_is_held`.
 pub fn is_instance_running(identity: &VaultIdentity) -> bool {
     // Check UUID lock (vault-local identity root).
     if lock_is_held(&crate::identity::uuid_lock_path(

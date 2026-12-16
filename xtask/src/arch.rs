@@ -580,12 +580,20 @@ fn forbidden_match<'a>(name: &str, patterns: &'a [String]) -> Option<&'a str> {
 }
 
 /// Crates allowed a direct `windows-sys` dependency (windows-support
-/// spec D-4): filesystem-domain primitives live in `flavite-fs`; `xtask`
-/// is exempt tooling whose probes call Win32 directly. Slices 5/6 add
-/// `flavite-vault` (Job Objects/named pipes) and `flavite-ui`
-/// (ShellExecuteW) here in their own changes — the allowlist only ever
-/// grows by reviewed slice, never silently.
-const WINDOWS_SYS_ALLOWED: &[&str] = &["flavite-fs", "xtask"];
+/// spec D-4): filesystem-domain primitives live in `flavite-fs`;
+/// `flavite-vault` (process domain: Job Objects/named pipes, Slices 5/6)
+/// and `flavite-text-search-worker` (fail-closed `IsProcessInJob` check,
+/// Slice 5) call Win32 for process containment only; `flavite-ui` calls
+/// `ShellExecuteW` for external opens (Slice 6, shell domain); `xtask`
+/// is exempt tooling whose probes call Win32 directly. The allowlist
+/// only ever grows by reviewed slice, never silently.
+const WINDOWS_SYS_ALLOWED: &[&str] = &[
+    "flavite-fs",
+    "flavite-text-search-worker",
+    "flavite-ui",
+    "flavite-vault",
+    "xtask",
+];
 
 /// Direct `windows-sys` dependencies of workspace crates must stay inside
 /// [`WINDOWS_SYS_ALLOWED`]. Any kind counts (normal/build/dev): the point

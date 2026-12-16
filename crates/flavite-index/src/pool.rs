@@ -14,7 +14,7 @@ use crate::resolver::{
     affected_resolution_keys, group_winner_in_tx, identity_relevant, refresh_id_conflict_groups,
     resolve_affected, target_stem_key,
 };
-use crate::schema::{AttachmentKind, MetaKey, get_meta_u64};
+use crate::schema::{AttachmentKind, MetaKey, get_meta, get_meta_u64, set_meta};
 use crate::search::TantivyBackend;
 use crate::search_writer::{SearchDocOp, SearchEnvelope, SearchWriterHandle, WriterReport};
 use crate::signal::GenerationSignal;
@@ -243,10 +243,34 @@ pub struct NoteCatalogPage {
     pub total: u64,
 }
 
+/// The single path-key authority (windows-support spec Slice 4, D-6):
+/// `path_key` derives from the caller-supplied `path_native` — which the
+/// vault layer produces via `Fs::encode_path_key` (already folded) —
+/// never from an independent re-fold of the display path. Non-UTF-8
+/// natives (`MemFs` length-prefixed keys, direct unit-test callers) fall
+/// back to folding the display path, preserving prior behavior there.
+fn path_key_from_native(path_native: &[u8], display_path: &str) -> String {
+    // Trust the native only when it already IS a folded key: valid UTF-8,
+    // fold-stable, and NUL-free. (MemFs length-prefixed keys are binary
+    // but accidentally valid UTF-8 — NUL bytes betray them; OsFs keys are
+    // folded strings and pass. Direct test callers pass plain lowercase
+    // paths, which are fold-stable too.)
+    match std::str::from_utf8(path_native) {
+        Ok(key) if !key.contains('\0') && flavite_syntax::text::fold_key(key) == key => {
+            key.to_owned()
+        }
+        _ => flavite_syntax::text::fold_key(display_path),
+    }
+}
+
 /// Indexed source span for one inbound link used by journaled note renames.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboundLinkSpan {
     pub source_path_native: Vec<u8>,
+    /// Display path of the source note (`notes.path`), for callers that
+    /// need real case — `source_path_native` keys are folded identity
+    /// bytes and MUST NOT be decoded back into a display path.
+    pub source_path: String,
     pub source_hash: [u8; 32],
     pub span_start: u64,
     pub span_end: u64,
@@ -1056,7 +1080,7 @@ impl IndexActor {
             .writer
             .conn()
             .prepare(
-                "SELECT n.path_native,n.content_hash,l.span_start,l.span_end,l.dst_raw
+                "SELECT n.path_native,n.content_hash,l.span_start,l.span_end,l.dst_raw,n.path
              FROM links l JOIN notes n ON n.note_id=l.src
              WHERE l.by_id=0 AND (l.target_key=?1 OR l.target_key=?2
                 OR l.target_key LIKE '%/' || ?1 OR l.target_key LIKE '%/' || ?2)
@@ -1072,6 +1096,7 @@ impl IndexActor {
                 let end: i64 = row.get(3)?;
                 Ok(InboundLinkSpan {
                     source_path_native: row.get(0)?,
+                    source_path: row.get(5)?,
                     source_hash,
                     span_start: start.cast_unsigned(),
                     span_end: end.cast_unsigned(),
@@ -1095,7 +1120,7 @@ impl IndexActor {
             .writer
             .conn()
             .prepare(
-                "SELECT n.path_native,n.content_hash,l.span_start,l.span_end,l.dst_raw
+                "SELECT n.path_native,n.content_hash,l.span_start,l.span_end,l.dst_raw,n.path
                  FROM links l JOIN notes n ON n.note_id=l.src
                  JOIN attachments a ON a.att_id=l.dst_att
                  WHERE l.kind='embed' AND a.path_native=?1
@@ -1111,6 +1136,7 @@ impl IndexActor {
                 let end: i64 = row.get(3)?;
                 Ok(InboundLinkSpan {
                     source_path_native: row.get(0)?,
+                    source_path: row.get(5)?,
                     source_hash,
                     span_start: start.cast_unsigned(),
                     span_end: end.cast_unsigned(),
@@ -1512,6 +1538,57 @@ impl IndexActor {
         Ok((SpineOutcome::Applied { epoch, generation }, plan))
     }
 
+    /// The stored display path (`path` column, real case) for a folded
+    /// path key, from notes or attachments. This — never decoding the
+    /// key — is how display case is recovered (spec D-6).
+    ///
+    /// # Errors
+    /// Returns the underlying error text when the lookup query fails.
+    pub fn display_path_for_key(&self, path_native: &[u8]) -> Result<Option<String>, String> {
+        let conn = self.writer.conn();
+        for table in ["notes", "attachments"] {
+            let found: Option<String> = conn
+                .query_row(
+                    &format!("SELECT path FROM {table} WHERE path_native=?1 LIMIT 1"),
+                    [path_native],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Persist the case-colliding display pairs found by the last scan
+    /// (spec D-6) for doctor to surface without opening a Session.
+    ///
+    /// # Errors
+    /// Returns the underlying error text when serialization or the meta
+    /// write fails.
+    pub fn set_case_collisions(&mut self, collisions: &[[String; 2]]) -> Result<(), String> {
+        let json = serde_json::to_string(collisions).map_err(|error| error.to_string())?;
+        set_meta(self.writer.conn(), MetaKey::CaseCollisions, &json)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The case-colliding pairs recorded by the last scan (empty when no
+    /// scan has recorded any).
+    ///
+    /// # Errors
+    /// Returns the underlying error text when the meta read or JSON parse
+    /// fails.
+    pub fn case_collisions(&self) -> Result<Vec<[String; 2]>, String> {
+        match get_meta(self.writer.conn(), MetaKey::CaseCollisions)
+            .map_err(|error| error.to_string())?
+        {
+            Some(json) => serde_json::from_str(&json).map_err(|error| error.to_string()),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// Remove a vanished note and its dependent structural/search rows in one
     /// transaction. Returns whether an indexed note was removed.
     ///
@@ -1659,7 +1736,7 @@ impl IndexActor {
             .file_stem()
             .and_then(|value| value.to_str())
             .unwrap_or(display_path);
-        let path_key = flavite_syntax::text::fold_key(display_path);
+        let path_key = path_key_from_native(path_native, display_path);
         let stem_key = flavite_syntax::text::fold_key(stem);
         let frontmatter = flavite_syntax::frontmatter::parse_frontmatter(&parsed.snapshot);
         let stable_id = frontmatter.as_ref().and_then(|value| {
@@ -2000,6 +2077,7 @@ impl IndexActor {
             .file_stem()
             .and_then(|value| value.to_str())
             .unwrap_or(display_path);
+        let path_key = path_key_from_native(path_native, display_path);
         let size = i64::try_from(size).map_err(|error| error.to_string())?;
         let (outcome, plan) =
             self.apply_entity_core(true, false, path_native, |tx, _pre, counters, plan| {
@@ -2021,7 +2099,7 @@ impl IndexActor {
                     return Ok(CoreStep::FastPath);
                 }
                 reserve_graph_identity(tx, true, true)?;
-                tx.execute("INSERT INTO notes(note_id,path,path_native,path_key,stem_key,title,stable_id,stable_id_key,id_conflict,content_hash,size,mtime_ns,scan_ns,frontmatter,preview,parse_ok,generation,encoding,bom,decode_status) VALUES((SELECT CAST(value AS INTEGER) FROM meta WHERE key='note_identity_high_water'),?1,?2,?3,?4,?5,NULL,NULL,0,NULL,?6,?7,?8,NULL,?9,0,?10,?11,?12,?13) ON CONFLICT(path_native) DO UPDATE SET path=excluded.path,path_key=excluded.path_key,stem_key=excluded.stem_key,title=excluded.title,stable_id=NULL,stable_id_key=NULL,content_hash=NULL,size=excluded.size,mtime_ns=excluded.mtime_ns,scan_ns=excluded.scan_ns,frontmatter=NULL,preview=excluded.preview,parse_ok=0,generation=excluded.generation,encoding=excluded.encoding,bom=excluded.bom,decode_status=excluded.decode_status", rusqlite::params![display_path,path_native,flavite_syntax::text::fold_key(display_path),flavite_syntax::text::fold_key(stem),stem,size,mtime_ns,scan_ns,preview,i64::try_from(counters.generation).map_err(|error| error.to_string())?,encoding_code,i64::from(bom),decode_status]).map_err(|error| error.to_string())?;
+                tx.execute("INSERT INTO notes(note_id,path,path_native,path_key,stem_key,title,stable_id,stable_id_key,id_conflict,content_hash,size,mtime_ns,scan_ns,frontmatter,preview,parse_ok,generation,encoding,bom,decode_status) VALUES((SELECT CAST(value AS INTEGER) FROM meta WHERE key='note_identity_high_water'),?1,?2,?3,?4,?5,NULL,NULL,0,NULL,?6,?7,?8,NULL,?9,0,?10,?11,?12,?13) ON CONFLICT(path_native) DO UPDATE SET path=excluded.path,path_key=excluded.path_key,stem_key=excluded.stem_key,title=excluded.title,stable_id=NULL,stable_id_key=NULL,content_hash=NULL,size=excluded.size,mtime_ns=excluded.mtime_ns,scan_ns=excluded.scan_ns,frontmatter=NULL,preview=excluded.preview,parse_ok=0,generation=excluded.generation,encoding=excluded.encoding,bom=excluded.bom,decode_status=excluded.decode_status", rusqlite::params![display_path,path_native,path_key,flavite_syntax::text::fold_key(stem),stem,size,mtime_ns,scan_ns,preview,i64::try_from(counters.generation).map_err(|error| error.to_string())?,encoding_code,i64::from(bom),decode_status]).map_err(|error| error.to_string())?;
                 let note_id: i64 = tx
                     .query_row(
                         "SELECT note_id FROM notes WHERE path_native=?1",
@@ -2050,7 +2128,7 @@ impl IndexActor {
                     id: note_id,
                     path: display_path.to_owned(),
                     path_native: path_native.to_vec(),
-                    path_key: flavite_syntax::text::fold_key(display_path),
+                    path_key: path_key_from_native(path_native, display_path),
                     stem_key: flavite_syntax::text::fold_key(stem),
                     title: stem.to_owned(),
                     aliases: Vec::new(),
@@ -2097,7 +2175,7 @@ impl IndexActor {
             .file_stem()
             .and_then(|value| value.to_str())
             .unwrap_or(display_path);
-        let path_key = flavite_syntax::text::fold_key(display_path);
+        let path_key = path_key_from_native(path_native, display_path);
         let stem_key = flavite_syntax::text::fold_key(stem);
         let ext = path
             .extension()

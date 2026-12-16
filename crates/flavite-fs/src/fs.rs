@@ -137,9 +137,16 @@ pub trait Fs: Send + Sync {
     /// Encode a vault-relative path to a reversible PathKey byte sequence (§4.16.2).
     ///
     /// Rejects absolute paths and non-normal components (`..`, root, prefix).
+    /// The key is *case-folded* ([`crate::path::fold_path_key`]): identity is
+    /// folded on every platform so a vault behaves identically on
+    /// case-sensitive and case-insensitive filesystems (spec D-6). Display
+    /// case is never taken from a key — callers needing it use the scanned
+    /// path or the index's stored display path.
     fn encode_path_key(&self, path: &Path) -> Result<Vec<u8>>;
 
     /// Decode a PathKey byte sequence back to a vault-relative path.
+    /// Returns the *folded* identity path, not display case (see
+    /// [`Fs::encode_path_key`]).
     fn decode_path_key(&self, key: &[u8]) -> Result<PathBuf>;
 
     /// Validate that `target` is contained within `root` after canonicalization.

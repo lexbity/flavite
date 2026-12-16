@@ -62,12 +62,17 @@ fn s1_observability_emits_render_spans_for_scan_and_shaping() {
     // double); the other FR-10 phases are asserted by the flavite-ui
     // keystroke-spans integration test.
     struct Recording(std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>);
+    // `Interest::sometimes()` (not `always`): callsite interest is cached
+    // process-wide on first touch — `always` from a parallel test could
+    // poison the callsite to `never` for this scoped recorder, making
+    // span assertions race-dependent (observed flakes). `sometimes`
+    // re-consults `enabled()` against the current scoped dispatch.
     impl tracing::subscriber::Subscriber for Recording {
         fn register_callsite(
             &self,
             _metadata: &'static tracing::Metadata<'static>,
         ) -> tracing::subscriber::Interest {
-            tracing::subscriber::Interest::always()
+            tracing::subscriber::Interest::sometimes()
         }
         fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
             true
@@ -377,7 +382,7 @@ fn s5_t5_structure_degradation_clears_spans_and_warns_once() {
             &self,
             _metadata: &'static tracing::Metadata<'static>,
         ) -> tracing::subscriber::Interest {
-            tracing::subscriber::Interest::always()
+            tracing::subscriber::Interest::sometimes()
         }
         fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
             true

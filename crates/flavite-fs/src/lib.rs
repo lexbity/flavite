@@ -42,7 +42,7 @@ pub use fs::{
 pub use lock::{FileLock, LockError};
 pub use mem::MemFs;
 pub use os::OsFs;
-pub use path::{has_non_normal_components, lexical_canonicalize};
+pub use path::{fold_path_key, has_non_normal_components, lexical_canonicalize};
 
 #[cfg(feature = "fault")]
 pub use fault::{

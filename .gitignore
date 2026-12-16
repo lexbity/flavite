@@ -17,6 +17,11 @@ __pycache__/
 /fuzz/artifacts/
 /fuzz/coverage/
 
+# libFuzzer corpus files written into a seeds/ dir when a target is run
+# directly against it (40-hex-char filenames; tracked seeds are named
+# .md files). Regenerable — never track.
+/fuzz/seeds/*/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]
+
 # Fuzz corpora grow to hundreds of MB from fuzzing runs; regenerate by running
 # the targets (`just fuzz-smoke` / `cargo +nightly fuzz run <target>`). Seed
 # files may be force-added deliberately (`git add -f`) if a reproducer must be

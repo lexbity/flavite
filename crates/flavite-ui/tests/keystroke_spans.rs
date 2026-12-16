@@ -24,7 +24,7 @@ use std::{
 };
 use tracing::{Event, Metadata, Subscriber, span};
 
-/// Records span names (and ignores everything else). `Interest::always()`
+/// Records span names (and ignores everything else). `Interest::sometimes()`
 /// makes every callsite enabled so spans are actually created.
 #[derive(Clone)]
 struct RecordingSubscriber {
@@ -48,7 +48,7 @@ impl Subscriber for RecordingSubscriber {
         &self,
         _metadata: &'static Metadata<'static>,
     ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::always()
+        tracing::subscriber::Interest::sometimes()
     }
 
     fn enabled(&self, _metadata: &Metadata<'_>) -> bool {

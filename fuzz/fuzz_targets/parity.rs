@@ -200,6 +200,20 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
 
+    // KNOWN-DIVERGENCES (frontmatter-slice oracle limit): a mid-document
+    // Prose segment whose first line is `---` would be misparsed as
+    // frontmatter by the slice oracle below (`parse_normalized` applies
+    // document-head frontmatter semantics), while production segment
+    // parsing correctly treats it as prose in context. Skip such inputs.
+    for (kind, ls, le) in &ref_segs {
+        if *kind == 0 {
+            let slice = &text[fuzz_text.line_start(*ls)..fuzz_text.line_start(*le)];
+            if slice == "---" || slice.starts_with("---\n") {
+                return;
+            }
+        }
+    }
+
     // Expected spans: per Prose segment, the bridge's parse of the slice,
     // offset into document coordinates.
     let mut expected_links: Vec<(usize, usize, String)> = Vec::new();

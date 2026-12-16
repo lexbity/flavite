@@ -208,7 +208,10 @@ mod tests {
             OsString::from_vec(vec![0xff, 0xfe])
         };
         #[cfg(windows)]
-        let binding = OsString::from_wide(&[0xD800, 0x0041]);
+        let binding = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[0xD800, 0x0041])
+        };
         #[cfg(not(any(unix, windows)))]
         let binding = OsString::from("raw");
         let raw = Path::new(&binding);

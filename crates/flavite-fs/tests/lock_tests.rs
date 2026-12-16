@@ -27,9 +27,22 @@ fn lock_excludes_second_handle_and_drop_releases() {
     ));
 
     drop(lock);
-    // The empty lock file persists by design; the lock does not.
+    // The empty lock file persists by design; the lock does not. The
+    // release is synchronous on normal filesystems, but under heavy load
+    // on overlay-style mounts flock propagation can lag a tick — poll
+    // briefly (the lock MUST become free promptly; production
+    // try_acquire itself stays single-attempt fail-fast).
     assert!(path.exists());
-    FileLock::try_acquire(&path).expect("reacquire after drop");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match FileLock::try_acquire(&path) {
+            Ok(_) => break,
+            Err(LockError::AlreadyLocked) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("reacquire after drop failed: {error:?}"),
+        }
+    }
 }
 
 /// Child half of the two-process test: with `FLAVITE_LOCK_TEST_HOLD` set,

@@ -1,9 +1,10 @@
 use super::paint::line_bounds;
 use super::shaping::{
-    band_covers, band_line_content, band_line_spans, bands_disjoint, expected_buffer_line_count,
-    line_fingerprint, line_fingerprints, mono_attrs_list, painted_line_indices, shape_text,
-    split_line_content_and_ending,
+    band_covers, bands_disjoint, expected_buffer_line_count, line_fingerprint, line_fingerprints,
+    mono_attrs_list, shape_text, split_line_content_and_ending,
 };
+#[cfg(feature = "test-support")]
+use super::shaping::{band_line_content, band_line_spans, painted_line_indices};
 use super::*;
 
 impl EditorState {

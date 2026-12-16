@@ -45,6 +45,12 @@ getrandom = "0.3"
 thiserror = { workspace = true }
 similar = "2.7"
 
+# Windows process isolation for the regex helper (spec Slice 5, D-7):
+# Job Objects + suspended CreateProcess. Process domain only — filesystem
+# Win32 stays in flavite-fs (arch placement lint, Slice 2).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
+
 [dev-dependencies]
 # For tests
 tempfile = { workspace = true }

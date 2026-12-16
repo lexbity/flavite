@@ -17,9 +17,14 @@ use std::time::Instant;
 fn ensure_helper_installed() {
     let exe = std::env::current_exe().expect("current_exe");
     let dir = exe.parent().expect("test executable parent");
-    let sibling = dir.join("flavite-text-search-worker");
     #[cfg(windows)]
-    sibling.set_extension("exe");
+    let sibling = {
+        let mut sibling = dir.join("flavite-text-search-worker");
+        sibling.set_extension("exe");
+        sibling
+    };
+    #[cfg(not(windows))]
+    let sibling = dir.join("flavite-text-search-worker");
     if sibling.is_file() {
         return;
     }
@@ -61,7 +66,7 @@ fn ensure_helper_installed() {
         let after = dir.join("..").join("flavite-text-search-worker");
         #[cfg(windows)]
         let after = {
-            let a = after;
+            let mut a = after;
             a.set_extension("exe");
             a
         };

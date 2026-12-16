@@ -16,7 +16,9 @@
 use flavite_syntax::text::TextByte;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs;
+#[cfg(unix)]
+use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -1042,8 +1044,8 @@ fn retain_v1_before_write(path: &Path) -> Option<PathBuf> {
         file.sync_all()?;
         drop(file);
         fs::rename(&temp, &keep)?;
+        #[cfg(unix)]
         if let Some(parent) = keep.parent() {
-            #[cfg(unix)]
             File::open(parent)?.sync_all()?;
         }
         Ok(())

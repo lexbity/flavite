@@ -16,8 +16,12 @@
 //! Self-limitation: the helper applies its own address-space ceiling at
 //! startup (Unix `RLIMIT_AS`), enforces the declared source totals and
 //! output bound it was told about, and writes only to stdout. The parent
-//! owns the wall-clock deadline and the process-group kill; this process
-//! never waits on or trusts the parent beyond the frames it reads.
+//! owns the wall-clock deadline and the kill (Unix process group; Windows
+//! Job Object). On Windows the memory limit lives in the parent-created
+//! job (the helper cannot set its own retroactively), so the helper
+//! instead fails closed at startup unless it is already inside a job —
+//! a bare launch exits before reading a single frame. This process never
+//! waits on or trusts the parent beyond the frames it reads.
 
 use std::io::{BufReader, Write, stdout};
 use std::process::exit;
@@ -53,7 +57,27 @@ fn apply_memory_ceiling() {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn apply_memory_ceiling() {
+    // Fail closed (spec D-7): the 128 MiB process-memory limit is set by
+    // the parent's Job Object before resume, so a bare launch has no
+    // resource boundary and must refuse to run. `IsProcessInJob` with a
+    // null job asks "in ANY job" — the parent's job is the only job this
+    // binary is ever spawned into by construction.
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // BOOL is an i32 alias in windows-sys; spelling it directly avoids a
+    // feature-gated core re-export.
+    let mut in_job: i32 = 0;
+    // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no
+    // closing; `in_job` is a writable BOOL outliving the call.
+    let ok = unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &mut in_job) };
+    if ok == 0 || in_job == 0 {
+        exit(2);
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn apply_memory_ceiling() {
     // Never evaluate regex without the required platform resource boundary.
     exit(2);

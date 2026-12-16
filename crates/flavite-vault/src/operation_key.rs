@@ -162,15 +162,13 @@ fn create_new_key(path: &Path) -> Result<OperationKey, KeyStoreError> {
     file.sync_all()
         .map_err(|e| KeyStoreError::Io(e.to_string()))?;
     drop(file);
+    #[cfg(unix)]
     if let Some(parent) = path.parent() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            let _ = std::fs::OpenOptions::new()
-                .read(true)
-                .mode(0o700)
-                .open(parent);
-        }
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = std::fs::OpenOptions::new()
+            .read(true)
+            .mode(0o700)
+            .open(parent);
     }
     Ok(OperationKey { raw })
 }

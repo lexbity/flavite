@@ -41,6 +41,12 @@ regex = { workspace = true }
 # RFC-0008 S1 (FR-10): keystroke host-turn span (`edit.host_turn`).
 tracing = { workspace = true }
 
+# ShellExecuteW for external opens (spec Slice 6, B-10). Shell domain only.
+# NOTE: target tables must come AFTER all unconditional deps (a mid-table
+# header silently re-homes every following dep — cf. Slice 1 cap-std).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_UI_Shell"] }
+
 [features]
 # Fixture/harness support for integration tests and the visual runner. The
 # production build never compiles the harness module (RFC-0003 §16.2).

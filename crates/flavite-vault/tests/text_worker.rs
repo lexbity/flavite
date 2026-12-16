@@ -10,10 +10,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use flavite_text_search::matcher::MatchMode;
-use flavite_text_search::protocol::{self, RequestKind, ToHelper, encode, read_request};
+#[cfg(unix)]
+use flavite_text_search::protocol::encode;
+use flavite_text_search::protocol::{self, RequestKind, ToHelper, read_request};
+#[cfg(unix)]
+use flavite_vault::text_worker::{HELPER_DEADLINE, sibling_helper_path};
 use flavite_vault::text_worker::{
-    HELPER_DEADLINE, HelperPermitClass, HelperPermits, HelperRequest, TextWorkerError, run_match,
-    run_match_bulk, sibling_helper_path,
+    HelperPermitClass, HelperPermits, HelperRequest, TextWorkerError, run_match, run_match_bulk,
 };
 
 /// Serialized sibling-path swaps: every test that installs a fake helper
@@ -127,6 +130,16 @@ fn worker_binary(bin: &str) -> PathBuf {
         if candidate.is_file() && newer(&candidate, sources) {
             return candidate;
         }
+    }
+    // Cross-built windows-gnu artifact (Slice 5/7 Wine pipeline): the
+    // harness runs under Wine against a zigbuild-produced sibling.
+    let gnu_candidate = root
+        .join("target")
+        .join("x86_64-pc-windows-gnu")
+        .join("debug")
+        .join(&exe_name);
+    if gnu_candidate.is_file() && newer(&gnu_candidate, sources) {
+        return gnu_candidate;
     }
     // Stale or absent: build into the private scratch target once per
     // process. The CALLER holds the sibling lock — never re-take it here.
@@ -489,6 +502,8 @@ fn replace_output_bound_refuses_before_any_page_ships() {
     );
 }
 
+#[cfg(unix)]
+// shell-fake / bare-spawn injection is Unix-only (spec Slice 5: bare spawns fail the Windows job check by design; fake wrappers are shell scripts)
 #[test]
 fn foreign_engine_helper_is_refused_not_fallen_back() {
     let _lock = acquire_sibling_lock();
@@ -502,6 +517,8 @@ fn foreign_engine_helper_is_refused_not_fallen_back() {
     }
 }
 
+#[cfg(unix)]
+// shell-fake / bare-spawn injection is Unix-only (spec Slice 5: bare spawns fail the Windows job check by design; fake wrappers are shell scripts)
 #[test]
 fn blocking_helper_is_killed_at_the_deadline() {
     let _lock = acquire_sibling_lock();
@@ -519,6 +536,8 @@ fn blocking_helper_is_killed_at_the_deadline() {
     // No orphan: the reaper waited for the child inside run_match.
 }
 
+#[cfg(unix)]
+// shell-fake / bare-spawn injection is Unix-only (spec Slice 5: bare spawns fail the Windows job check by design; fake wrappers are shell scripts)
 #[test]
 fn helper_dying_mid_request_is_typed_and_leaves_no_partial_result() {
     let _lock = acquire_sibling_lock();
@@ -527,6 +546,8 @@ fn helper_dying_mid_request_is_typed_and_leaves_no_partial_result() {
     assert_eq!(error, TextWorkerError::HelperDied);
 }
 
+#[cfg(unix)]
+// shell-fake / bare-spawn injection is Unix-only (spec Slice 5: bare spawns fail the Windows job check by design; fake wrappers are shell scripts)
 #[test]
 fn garbage_frames_are_bounded_typed_refusals() {
     let _lock = acquire_sibling_lock();
@@ -548,6 +569,8 @@ fn garbage_frames_are_bounded_typed_refusals() {
 /// file operations) have NO protocol kind at all: an unknown frame tag is
 /// a typed protocol death, not an executed operation. This is the helper
 /// half of the S03 "inject unsupported kinds and assert rejection" gate.
+#[cfg(unix)]
+// shell-fake / bare-spawn injection is Unix-only (spec Slice 5: bare spawns fail the Windows job check by design; fake wrappers are shell scripts)
 #[test]
 fn unsupported_message_kinds_are_structurally_impossible() {
     let _lock = acquire_sibling_lock();
@@ -583,6 +606,32 @@ fn unsupported_message_kinds_are_structurally_impossible() {
     // by run_match; here we re-probe with a new admission).
     let run = run(&find_request("abc", "b")).expect("fresh instance serves");
     assert_eq!(run.total_matches, 1);
+}
+
+/// Memory-bomb (spec Slice 5, AC-5): one match whose template expansion
+/// materializes >128 MiB inside the helper. The helper's memory ceiling
+/// (Unix RLIMIT_AS / Windows Job Object process-memory limit) kills it
+/// mid-expansion; the parent sees a typed `HelperDied`, survives, and a
+/// fresh helper serves the next request. (The RSS-number assertion of
+/// NFR-3 needs pid/job accounting the public run_match API does not
+/// expose; it belongs to the Slice 8 windows-latest leg.)
+#[test]
+fn memory_bomb_expansion_kills_helper_typed_parent_survives() {
+    let _lock = acquire_sibling_lock();
+    install_helper();
+    let source = "a".repeat(1024 * 1024);
+    let template = "$0".repeat(200);
+    let mut request = replace_request(&source, "a+", &template);
+    // Raise the caller-side output bound so the helper's preflight passes
+    // and *materialization* against its memory ceiling is what dies.
+    request.max_output = 512 * 1024 * 1024;
+    let error = run(&request).expect_err("expansion bomb must kill the helper");
+    assert!(
+        matches!(error, TextWorkerError::HelperDied),
+        "bomb must surface as typed HelperDied, got {error:?}"
+    );
+    let ok = run(&find_request("abc", "b")).expect("parent survives and serves again");
+    assert_eq!(ok.total_matches, 1);
 }
 
 #[test]
@@ -654,6 +703,8 @@ fn stale_scope_is_refused_locally_before_the_helper_sees_it() {
 
 /// The real helper speaks the same protocol the parent speaks: a framed
 /// handshake round trip against the installed binary (AC-17 framing).
+#[cfg(unix)]
+// shell-fake / bare-spawn injection is Unix-only (spec Slice 5: bare spawns fail the Windows job check by design; fake wrappers are shell scripts)
 #[test]
 fn installed_helper_completes_a_framed_handshake() {
     let _lock = acquire_sibling_lock();

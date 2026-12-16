@@ -767,19 +767,57 @@ fn anchor_byte(doc: &ReadSnapshot, anchor: &str) -> Option<usize> {
         .map(|h| h.byte)
 }
 pub(crate) fn spawn_os(target: &std::ffi::OsStr) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    let result = std::process::Command::new("xdg-open").arg(target).spawn();
-    #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open")
-        .arg("--")
-        .arg(target)
-        .spawn();
-    #[cfg(target_os = "windows")]
-    let result = std::process::Command::new("rundll32.exe")
-        .arg("url.dll,FileProtocolHandler")
-        .arg(target)
-        .spawn();
-    result.map(|_| ()).map_err(|_| "OS open failed".into())
+    #[cfg(windows)]
+    {
+        spawn_os_windows(target)
+    }
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "linux")]
+        let result = std::process::Command::new("xdg-open").arg(target).spawn();
+        #[cfg(target_os = "macos")]
+        let result = std::process::Command::new("open")
+            .arg("--")
+            .arg(target)
+            .spawn();
+        result.map(|_| ()).map_err(|_| "OS open failed".into())
+    }
+}
+
+/// Windows open via `ShellExecuteW` ("open" verb; replaces the legacy
+/// url.dll FileProtocolHandler invocation, spec Slice 6/B-10).
+/// Success is defined by the Win32 contract: return value > 32.
+#[cfg(windows)]
+fn spawn_os_windows(target: &std::ffi::OsStr) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    fn wide(value: &std::ffi::OsStr) -> Option<Vec<u16>> {
+        let mut wide: Vec<u16> = value.encode_wide().collect();
+        if wide.contains(&0) {
+            return None;
+        }
+        wide.push(0);
+        Some(wide)
+    }
+    let operation = wide(std::ffi::OsStr::new("open")).expect("static");
+    let target_wide = wide(target).ok_or_else(|| "OS open failed".to_string())?;
+    // SAFETY: both buffers are NUL-terminated and outlives the call; null
+    // hwnd/parameters/directory are valid; 1 = SW_SHOWNORMAL.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            target_wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if (result as isize) > 32 {
+        Ok(())
+    } else {
+        Err("OS open failed".into())
+    }
 }
 pub(crate) fn open_external(url: String) -> iced::Task<crate::app::Message> {
     iced::Task::perform(

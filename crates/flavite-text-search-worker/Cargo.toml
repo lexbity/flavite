@@ -24,3 +24,9 @@ flavite-text-search = { path = "../flavite-text-search" }
 # additionally owns the wall-clock deadline and process-group kill.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Fail-closed job-containment check at startup (spec Slice 5, D-7): the
+# parent-side Job Object carries the actual memory limit; the worker only
+# verifies it was spawned into one.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }

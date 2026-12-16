@@ -17,7 +17,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use flavite_fs::{Fs, MemFs};
-use flavite_vault::reconcile_worker::{ScanJob, ScanResult, WorkerMessage, scan};
+use flavite_vault::reconcile_worker::{ScanJob, ScanOutcome, ScanResult, WorkerMessage, scan};
 use flavite_vault::types::ReconcileScope;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
@@ -276,6 +276,61 @@ fn unicode_corpus() -> MemFs {
     fs.write_new(&root.join(raw), b"# raw bytes".as_slice())
         .expect("write raw name");
     fs
+}
+
+/// Slice 4 equivalence pin: `Fs::encode_path_key` (flavite-fs fold) and
+/// `flavite_syntax::text::fold_key` (index-side fold for link/stem/id
+/// keys) MUST agree byte-for-byte, or path identity forks between layers.
+/// Lives here because flavite-vault is the crate that depends on both.
+#[test]
+fn path_key_fold_matches_encode_path_key() {
+    let fs = flavite_fs::OsFs::new();
+    for display in [
+        "Notes/A.md",
+        "CAFÉ/É.md",
+        "e\u{301}/İ.md",
+        "ΣΣ/Σ.md",
+        "Ångström/Å.md",
+        "plain/note.md",
+    ] {
+        let encoded = fs.encode_path_key(Path::new(display)).unwrap();
+        let folded = flavite_syntax::text::fold_key(display).into_bytes();
+        assert_eq!(encoded, folded, "fold mismatch for {display:?}");
+    }
+}
+
+/// Spec D-6: paths folding to the same key are excluded from the scan
+/// entirely (never indexed) and reported as case-colliding pairs, in
+/// every execution mode identically.
+#[test]
+fn case_colliding_paths_are_excluded_and_reported() {
+    let fs = MemFs::new();
+    let root = PathBuf::from(ROOT);
+    fs.create_dir_all(&root).unwrap();
+    for relative in ["Notes/A.md", "notes/a.md", "normal.md"] {
+        let path = root.join(relative);
+        fs.create_dir_all(path.parent().unwrap()).unwrap();
+        fs.write_new(&path, b"# heading\n").unwrap();
+    }
+    assert_all_modes_equal(&fs, &ReconcileScope::Full, &HashSet::new());
+
+    let (_, result) = run(&fs, &ReconcileScope::Full, &HashSet::new(), None);
+    assert_eq!(
+        result.case_collisions,
+        [["Notes/A.md".to_string(), "notes/a.md".to_string()]]
+    );
+    let colliding_key = fs.encode_path_key(Path::new("Notes/A.md")).expect("key");
+    assert!(
+        !result.present_notes.contains(&colliding_key),
+        "collided key must not be present"
+    );
+    let normal_key = fs.encode_path_key(Path::new("normal.md")).expect("key");
+    assert!(result.present_notes.contains(&normal_key));
+    assert!(result.outcomes.iter().all(|outcome| !matches!(
+        outcome,
+        ScanOutcome::Note { display_path, .. }
+            if display_path == "Notes/A.md" || display_path == "notes/a.md"
+    )));
 }
 
 #[test]

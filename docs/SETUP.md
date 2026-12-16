@@ -210,7 +210,7 @@ production binaries do not override it from the environment.
 
 | Symptom | Cause / fix |
 |---|---|
-| `flavite` exits with "no display server is available" | No Wayland/X11 environment. Run inside a desktop session, or use `flavite-cli` headlessly. |
+| `flavite` exits with "no display server is available" | Linux only: no Wayland/X11 environment. Run inside a desktop session, or use `flavite-cli` headlessly. (Windows/macOS need no display env vars.) |
 | "Vault does not exist at …" (CLI) | The path does not exist or is not a directory. Create/adopt it first (`flavite-cli init` or the app's start screen). |
 | Graph view blank / GPU errors | Try `FLAVITE_GRAPH_BACKEND=canvas`. Editing is unaffected either way. |
 | `doctor` reports "search index has not been built yet" | The index cache has not been created for this vault yet; it builds on first indexed use. |
@@ -225,10 +225,15 @@ production binaries do not override it from the environment.
 
 ### Source-search platform boundary
 
-The regex helper currently enforces process-group and address-space limits on
-Unix. Other platforms explicitly refuse regex execution until their required
-resource isolation is implemented; literal Find/Replace remains available.
-A bare child process without resource limits is not a supported fallback.
+The regex helper enforces its resource boundary on both supported paths:
+Unix via process-group kill plus the helper's own `RLIMIT_AS` address-space
+ceiling (128 MiB), Windows via a parent-created Job Object carrying a
+128 MiB process-memory limit, assigned to the helper while it is still
+suspended (before it runs any code). On Windows the helper additionally
+fails closed at startup unless it is already inside a job, so a bare launch
+refuses to evaluate. Literal Find/Replace never touches the helper and
+remains available when it is missing. A bare child process without resource
+limits is not a supported fallback on any platform.
 
 Shortcut names use canonical named keys such as `Enter`, `Escape`, `Delete`
 and `ArrowUp/ArrowDown/ArrowLeft/ArrowRight`. Removed spellings

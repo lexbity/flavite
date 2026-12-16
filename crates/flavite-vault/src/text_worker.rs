@@ -2,9 +2,12 @@
 //!
 //! Regex evaluation runs in the `flavite-text-search-worker` sibling —
 //! located next to THIS executable, never PATH, never an environment
-//! override — with a 5 s CPU-operation wall deadline and process-group
-//! kill. The parent owns time enforcement; the helper self-limits its
-//! address space. A failed, timed-out, or protocol-violating helper
+//! override — with a 5 s CPU-operation wall deadline and isolated-spawn
+//! kill (Unix process group; Windows Job Object with a 128 MiB process
+//! memory limit, assigned before resume — spec Slice 5/D-7). The parent
+//! owns time enforcement; the helper self-limits its address space on
+//! Unix and fails closed unless job-contained on Windows. A failed,
+//! timed-out, or protocol-violating helper
 //! instance can never be reused: every operation spawns a fresh process
 //! under a bounded permit, so a poisoned instance structurally cannot
 //! re-enter the pool. Literal source operations never touch the helper
@@ -23,7 +26,14 @@
 //! authoritative prepared buffer candidate.
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
+use std::process::Child;
+use std::process::{Command, Stdio};
+
+/// Windows Job Object spawn (the crate's only `unsafe_code`, spec Slice 5).
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod job;
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -304,21 +314,39 @@ fn run_match_locked(
     let request_id = next_request_id();
     let started = Instant::now();
 
-    // Restricted inheritance: piped stdin/stdout, discarded stderr, own
-    // process group (Unix) so no orphaned descendants outlive a kill.
-    let mut child = Command::new(helper)
+    // Restricted inheritance: piped stdin/stdout, discarded stderr, and
+    // platform isolation applied before the helper runs any code (Unix
+    // process group; Windows Job Object assigned while suspended) so no
+    // orphaned or unbounded descendant outlives a kill.
+    let mut spawned = Command::new(helper)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn_with_group()
+        .spawn_isolated()
         .map_err(|_| TextWorkerError::Unavailable {
             reason: "helper-spawn-failed",
         })?;
-    let result = drive_helper(&mut child, request_id, started, request, cancelled);
+    let result = drive_helper(&mut spawned, request_id, started, request, cancelled);
+    // A frame error from a helper that has already exited (OOM-aborted,
+    // crashed) is a death, not a protocol violation: the cut point of the
+    // final frame is timing-dependent (Truncated vs Malformed), so
+    // normalize by liveness. A live helper sending garbage keeps its
+    // typed Frame error.
+    let result = match result {
+        // Grace poll: an aborting helper may still be tearing down when
+        // its final frame cuts off, so give exit a brief window to become
+        // observable before deciding death-vs-violation.
+        Err(TextWorkerError::Frame(_)) if spawned.has_exited_within(Duration::from_millis(200)) => {
+            Err(TextWorkerError::HelperDied)
+        }
+        other => other,
+    };
     // Whatever happened, the helper instance never serves again: this is
     // what makes "no poisoned helper re-enters the pool" structural.
-    let _ = child.kill();
-    let _ = child.wait();
+    // (On Windows this terminates the whole job; the job handle then drops
+    // with `spawned`, and KILL_ON_JOB_CLOSE is the backstop.)
+    spawned.kill();
+    let _ = spawned.wait();
     result
 }
 
@@ -331,7 +359,7 @@ fn next_request_id() -> u64 {
 /// reply reading with the shared wall deadline. The reader thread runs for
 /// the whole operation so helper replies never block parent writes.
 fn drive_helper(
-    child: &mut Child,
+    child: &mut SpawnedHelper,
     request_id: u64,
     started: Instant,
     request: &HelperRequest<'_>,
@@ -661,23 +689,157 @@ fn recv_frame(
     }
 }
 
-/// Spawn with the platform's process-group isolation (Unix `process_group`;
-/// the Windows Job-object equivalent lands with its platform slice, §6.2).
-trait SpawnWithGroup {
-    fn spawn_with_group(&mut self) -> std::io::Result<Child>;
+/// A spawned helper plus its isolation context, abstracting over the
+/// platform process object (spec Slice 5/D-7). The stdin/stdout streams
+/// are taken by `drive_helper`; the process handle lives here so the
+/// job/process-group context outlives every use. Dropping a Windows
+/// `SpawnedHelper` closes the job handle — with KILL_ON_JOB_CLOSE set,
+/// that alone terminates a still-running helper.
+struct SpawnedHelper {
+    stdin: Option<Box<dyn std::io::Write + Send>>,
+    stdout: Option<Box<dyn std::io::Read + Send>>,
+    process: ProcessInner,
 }
 
-#[cfg(unix)]
-impl SpawnWithGroup for Command {
-    fn spawn_with_group(&mut self) -> std::io::Result<Child> {
-        use std::os::unix::process::CommandExt as _;
-        self.process_group(0).spawn()
+enum ProcessInner {
+    #[cfg(unix)]
+    Std(Child),
+    #[cfg(windows)]
+    Win(Box<job::WinChild>),
+    /// Platforms with no isolation primitive: spawn always errors before
+    /// this variant can be constructed, so it is unreachable in practice.
+    #[cfg(not(any(unix, windows)))]
+    Std(Child),
+}
+
+impl SpawnedHelper {
+    /// Kill the helper (Unix: the child process; Windows: the whole job).
+    fn kill(&mut self) {
+        match &mut self.process {
+            #[cfg(unix)]
+            ProcessInner::Std(child) => {
+                let _ = child.kill();
+            }
+            #[cfg(windows)]
+            ProcessInner::Win(child) => child.kill(),
+            #[cfg(not(any(unix, windows)))]
+            ProcessInner::Std(child) => {
+                let _ = child.kill();
+            }
+        }
+    }
+
+    /// Wait for the helper to exit, reaping it.
+    fn wait(&mut self) -> std::io::Result<()> {
+        match &mut self.process {
+            #[cfg(unix)]
+            ProcessInner::Std(child) => child.wait().map(|_| ()),
+            #[cfg(windows)]
+            ProcessInner::Win(child) => child.wait(),
+            #[cfg(not(any(unix, windows)))]
+            ProcessInner::Std(child) => child.wait().map(|_| ()),
+        }
+    }
+
+    /// Whether the process exits within `grace` (non-reaping poll until
+    /// then; a later `wait()` still returns the cached/natural status).
+    fn has_exited_within(&mut self, grace: Duration) -> bool {
+        let deadline = Instant::now() + grace;
+        loop {
+            let exited = match &mut self.process {
+                #[cfg(unix)]
+                ProcessInner::Std(child) => child.try_wait().is_ok_and(|status| status.is_some()),
+                #[cfg(windows)]
+                ProcessInner::Win(child) => child.has_exited(),
+                #[cfg(not(any(unix, windows)))]
+                ProcessInner::Std(child) => child.try_wait().is_ok_and(|status| status.is_some()),
+            };
+            if exited || Instant::now() >= deadline {
+                return exited;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// OS process id (Windows job test; Unix child id).
+    #[cfg(any(windows, test))]
+    #[allow(dead_code)]
+    fn pid(&self) -> Option<u32> {
+        match &self.process {
+            #[cfg(unix)]
+            ProcessInner::Std(child) => Some(child.id()),
+            #[cfg(windows)]
+            ProcessInner::Win(child) => Some(child.pid()),
+            #[cfg(not(any(unix, windows)))]
+            ProcessInner::Std(child) => Some(child.id()),
+        }
     }
 }
 
-#[cfg(not(unix))]
-impl SpawnWithGroup for Command {
-    fn spawn_with_group(&mut self) -> std::io::Result<Child> {
+/// Spawn with platform isolation applied *before* the helper runs:
+/// Unix `process_group(0)`; Windows a Job Object (128 MiB process-memory
+/// limit + kill-on-close) assigned while the process is suspended
+/// (spec D-7 — a bare std spawn is never an acceptable fallback).
+///
+/// The Windows implementation reads only the program and arguments from
+/// the `Command`: stdio is fixed (piped stdin/stdout, NUL stderr) because
+/// the protocol has exactly one caller shape. Env/cwd configuration on
+/// Windows is therefore ignored by design — do not add such needs here
+/// without extending `job::spawn_in_job`.
+trait SpawnIsolated {
+    fn spawn_isolated(&mut self) -> std::io::Result<SpawnedHelper>;
+}
+
+#[cfg(unix)]
+impl SpawnIsolated for Command {
+    fn spawn_isolated(&mut self) -> std::io::Result<SpawnedHelper> {
+        use std::os::unix::process::CommandExt as _;
+        let mut child = self.process_group(0).spawn()?;
+        let stdin = child
+            .stdin
+            .take()
+            .map(|stream| Box::new(stream) as Box<dyn std::io::Write + Send>)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "helper stdin was not piped",
+                )
+            })?;
+        let stdout = child
+            .stdout
+            .take()
+            .map(|stream| Box::new(stream) as Box<dyn std::io::Read + Send>)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "helper stdout was not piped",
+                )
+            })?;
+        Ok(SpawnedHelper {
+            stdin: Some(stdin),
+            stdout: Some(stdout),
+            process: ProcessInner::Std(child),
+        })
+    }
+}
+
+#[cfg(windows)]
+impl SpawnIsolated for Command {
+    fn spawn_isolated(&mut self) -> std::io::Result<SpawnedHelper> {
+        let program = self.get_program().to_os_string();
+        let args: Vec<std::ffi::OsString> = self.get_args().map(ToOwned::to_owned).collect();
+        let (stdin, stdout, child) = job::spawn_in_job(&program, &args)?;
+        Ok(SpawnedHelper {
+            stdin: Some(Box::new(stdin)),
+            stdout: Some(Box::new(stdout)),
+            process: ProcessInner::Win(Box::new(child)),
+        })
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+impl SpawnIsolated for Command {
+    fn spawn_isolated(&mut self) -> std::io::Result<SpawnedHelper> {
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
             "regex process isolation is unavailable on this platform",
@@ -719,5 +881,57 @@ mod tests {
         permits.release(HelperPermitClass::Interactive);
         assert!(permits.acquire(HelperPermitClass::Bulk));
         permits.release(HelperPermitClass::Bulk);
+    }
+
+    /// Parking child for the Windows job test below: with
+    /// `FLAVITE_JOB_TEST_PARK` set, park (bounded) so the parent can
+    /// observe/kill it; otherwise a no-op pass, like the recovery tests.
+    #[cfg(windows)]
+    #[test]
+    fn job_child_parks_when_env_set() {
+        if std::env::var_os("FLAVITE_JOB_TEST_PARK").is_none() {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::process::exit(0);
+    }
+
+    /// Slice 5/D-7 mechanics: a helper spawned via `spawn_isolated` runs
+    /// inside a job (pid resolvable while alive) and `kill()`+`wait()`
+    /// terminates it — after the handles drop, the pid no longer resolves.
+    #[cfg(windows)]
+    #[test]
+    fn windows_spawn_isolated_job_kill_reaps_pid() {
+        // (pid_resolves lives in `job`, the crate's unsafe-allowed module.)
+        use super::job::pid_resolves;
+
+        let exe = std::env::current_exe().expect("current exe");
+        let mut spawned = Command::new(exe)
+            .arg("--exact")
+            .arg("text_worker::tests::job_child_parks_when_env_set")
+            .arg("--nocapture")
+            .env("FLAVITE_JOB_TEST_PARK", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn_isolated()
+            .expect("isolated spawn");
+        let pid = spawned.pid().expect("windows pid");
+        assert!(pid_resolves(pid), "spawned job child resolves by pid");
+
+        spawned.kill();
+        spawned.wait().expect("job child reaped");
+        drop(spawned);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while pid_resolves(pid) {
+            assert!(
+                Instant::now() < deadline,
+                "pid {pid} still resolves after kill+wait+drop"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 }

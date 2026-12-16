@@ -67,6 +67,18 @@ documents are outside the parity harness's supported input universe (the
 `parity` fuzz target skips them, as it does NUL-containing or
 undecodable input).
 
+## Waived: frontmatter-shaped mid-document prose slices (fuzz oracle)
+
+The differential fuzz oracle parses each Prose segment slice with the
+whole-document bridge (`parse_normalized`), which applies document-head
+frontmatter semantics. A mid-document Prose segment whose first line is
+`---` (thematic break / setext underline after a fence) is therefore
+misparsed as frontmatter by the oracle, while production segment parsing
+(`parse_prose_segment`, no frontmatter stripping) correctly treats it as
+prose in context. The fuzz target skips inputs with such a segment. The
+golden parity tests are unaffected: they compare whole documents, where
+both paths agree (fixture: `fence_closed.md` shapes).
+
 ## Protocol (remaining)
 
 Any future divergence between the whole-document bridge and the segment

@@ -84,6 +84,10 @@ pub enum MetaKey {
     ResolverApplyGenerationsTotal,
     /// Feed: change rows submitted (§6.7 `changes_rows_total`).
     ResolverChangesRowsTotal,
+    /// Case-colliding display path pairs from the last scan (JSON
+    /// `[[String; 2]]`, spec D-6): written by the vault actor after each
+    /// scan, read by doctor. Absent = no scan has recorded collisions.
+    CaseCollisions,
 }
 
 impl MetaKey {
@@ -109,6 +113,7 @@ impl MetaKey {
             Self::ResolverIdConflictGroupUpdatesTotal => "resolver.id_conflict_group_updates_total",
             Self::ResolverApplyGenerationsTotal => "resolver.apply_generations_total",
             Self::ResolverChangesRowsTotal => "resolver.changes_rows_total",
+            Self::CaseCollisions => "case_collisions",
         }
     }
 }

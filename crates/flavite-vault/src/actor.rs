@@ -1082,7 +1082,10 @@ pub struct VaultActor {
     reconcile_contexts: HashMap<u64, ReconcileContext>,
     next_reconcile_id: u64,
     save_seq: u64,
-    save_paths: HashMap<PathBuf, u64>,
+    /// Save watermarks keyed by folded path key (spec D-6), never by
+    /// filesystem path: keys compare equal across case spellings on every
+    /// platform, which PathBuf keys cannot guarantee.
+    save_paths: HashMap<Vec<u8>, u64>,
     reconcile_result_delay: std::time::Duration,
     reconcile_scan_signal: Option<Sender<()>>,
     watcher_start_failure: Option<String>,
@@ -1891,12 +1894,19 @@ impl VaultActor {
                 let _ = reply.try_send(response);
             }
             VaultActorMsg::DecodeGraphPaths { keys, reply } => {
+                // Display case comes from the index's stored display path
+                // (spec D-6); decoding the folded key would lowercase it.
+                // Keys absent from the index (stale graph frames) fall back
+                // to the folded decode, as before.
                 let result = keys
                     .iter()
-                    .map(|key| {
-                        self.fs
+                    .map(|key| match self.index.display_path_for_key(key) {
+                        Ok(Some(display)) => Ok(PathBuf::from(display)),
+                        Ok(None) => self
+                            .fs
                             .decode_path_key(key)
-                            .map_err(|_| "graph native path is invalid".to_owned())
+                            .map_err(|_| "graph native path is invalid".to_owned()),
+                        Err(error) => Err(error),
                     })
                     .collect();
                 let _ = reply.try_send(VaultActorResp::GraphPaths(result));
@@ -1945,7 +1955,11 @@ impl VaultActor {
             }
             VaultActorMsg::Save { request, reply } => {
                 self.save_seq = self.save_seq.saturating_add(1);
-                self.save_paths.insert(request.path.clone(), self.save_seq);
+                if let Ok(relative) = request.path.strip_prefix(&self.identity.root)
+                    && let Ok(key) = self.fs.encode_path_key(relative)
+                {
+                    self.save_paths.insert(key, self.save_seq);
+                }
                 self.handle_save(request, reply);
             }
             VaultActorMsg::ApplyReplaceItem { request, reply } => {
@@ -2066,6 +2080,29 @@ impl VaultActor {
         {
             return Err(format!("note already exists: {}", path.display()));
         }
+        // Resolve identity BEFORE writing anything (spec D-6): an
+        // outside-vault path errors without a file side effect, and a
+        // case-colliding create (folded key already indexed under a
+        // different display path) is refused before it can split-brain
+        // the index on case-sensitive filesystems.
+        let relative = path
+            .strip_prefix(&self.identity.root)
+            .map_err(|_| "note path is outside this vault".to_owned())?;
+        let display_path = relative.to_string_lossy().replace('\\', "/");
+        let index_path_key = self
+            .fs
+            .encode_path_key(relative)
+            .map_err(|e| e.to_string())?;
+        if let Some(existing) = self
+            .index
+            .display_path_for_key(&index_path_key)
+            .map_err(|e| e.to_string())?
+            && existing != display_path
+        {
+            return Err(format!(
+                "a note already exists at a case-variant path: {existing}"
+            ));
+        }
         // Missing folder levels are created on explicit creation (W10):
         // the dialog names nested paths, and OsFs only auto-creates the
         // temp-file parent at save time.
@@ -2081,14 +2118,6 @@ impl VaultActor {
         }
         // A created note is immediately visible to the catalog, search, and
         // resolvers — creation is a real vault event, not just a file write.
-        let relative = path
-            .strip_prefix(&self.identity.root)
-            .map_err(|_| "note path is outside this vault".to_owned())?;
-        let display_path = relative.to_string_lossy().replace('\\', "/");
-        let index_path_key = self
-            .fs
-            .encode_path_key(relative)
-            .map_err(|e| e.to_string())?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
@@ -2578,6 +2607,7 @@ impl VaultActor {
         let scanned_notes = result.present_notes.clone();
         let scanned_attachments = result.present_attachments.clone();
         let full_scan = result.full_scan;
+        self.record_case_collisions(&result);
         let complete_scan = result.complete && !result.incomplete;
         for outcome in result.outcomes {
             let path = match &outcome {
@@ -2585,10 +2615,13 @@ impl VaultActor {
                 | crate::reconcile_worker::ScanOutcome::Attachment { path, .. }
                 | crate::reconcile_worker::ScanOutcome::Missing(path) => path.clone(),
             };
-            if path_observation_is_stale(
-                self.save_paths.get(&path).copied().unwrap_or(0),
-                context.job.watermark,
-            ) {
+            let save_seq = path
+                .strip_prefix(&self.identity.root)
+                .ok()
+                .and_then(|relative| self.fs.encode_path_key(relative).ok())
+                .and_then(|key| self.save_paths.get(&key).copied())
+                .unwrap_or(0);
+            if path_observation_is_stale(save_seq, context.job.watermark) {
                 continue;
             }
             match outcome {
@@ -2804,28 +2837,43 @@ impl VaultActor {
         }
     }
 
+    /// Persist scan case-collisions for doctor (spec D-6): full scans are
+    /// authoritative (replace), nominated scans only ever add pairs.
+    fn record_case_collisions(&mut self, result: &crate::reconcile_worker::ScanResult) {
+        if result.full_scan {
+            let _ = self.index.set_case_collisions(&result.case_collisions);
+        } else if !result.case_collisions.is_empty()
+            && let Ok(mut existing) = self.index.case_collisions()
+        {
+            existing.extend(result.case_collisions.iter().cloned());
+            existing.sort();
+            existing.dedup();
+            let _ = self.index.set_case_collisions(&existing);
+        }
+    }
+
     fn remove_note_and_path_event(
         &mut self,
         key: &[u8],
         summary: &mut ReconcileSummary,
     ) -> Option<PathBuf> {
+        // Capture display case BEFORE removal (spec D-6): the folded key
+        // cannot reconstruct it.
+        let display = self.index.display_path_for_key(key).ok().flatten();
         if !self.index.remove_note_path(key).unwrap_or(false) {
             return None;
         }
         summary.removed = summary.removed.saturating_add(1);
         self.record_drift();
-        self.fs
-            .decode_path_key(key)
-            .ok()
-            .map(|relative| self.identity.root.join(relative))
+        display.map(|display| self.identity.root.join(display))
     }
 
     fn saved_after_watermark(&self, key: &[u8], watermark: u64) -> bool {
-        self.fs.decode_path_key(key).ok().is_some_and(|relative| {
-            self.save_paths
-                .get(&self.identity.root.join(relative))
-                .is_some_and(|seq| path_observation_is_stale(*seq, watermark))
-        })
+        // `key` is already the folded identity key (spec D-6) — the same
+        // bytes save_paths is keyed by, no decode round-trip needed.
+        self.save_paths
+            .get(key)
+            .is_some_and(|seq| path_observation_is_stale(*seq, watermark))
     }
 
     fn prune_save_watermarks(&mut self) {
@@ -3008,11 +3056,9 @@ impl VaultActor {
         };
         let mut grouped = std::collections::BTreeMap::new();
         for link in inbound {
-            let relative = self
-                .fs
-                .decode_path_key(&link.source_path_native)
-                .map_err(|e| e.to_string())?;
-            let source = self.identity.root.join(relative);
+            // Display path from the index row (spec D-6), never decoded
+            // from the folded/native key.
+            let source = self.identity.root.join(&link.source_path);
             let span = (
                 usize::try_from(link.span_start).map_err(|_| "link span overflow")?,
                 usize::try_from(link.span_end).map_err(|_| "link span overflow")?,
@@ -4422,6 +4468,41 @@ mod tests {
         ));
     }
 
+    /// Spec D-6 save-side guard: creating a note whose folded key is
+    /// already indexed under a different display path is refused before
+    /// any file is written.
+    #[test]
+    fn create_refuses_case_variant_of_indexed_note() {
+        let fs = MemFs::new();
+        fs.create_dir_all(std::path::Path::new("/vault/Notes"))
+            .unwrap();
+        fs.write_new(std::path::Path::new("/vault/Notes/A.md"), b"# A\n")
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let db = temp.path().join("case-create.sqlite3");
+        drop(flavite_index::open_or_init(&db).unwrap());
+        let mut index = IndexActor::new(&db, 1).unwrap();
+        let key = fs
+            .encode_path_key(std::path::Path::new("Notes/A.md"))
+            .unwrap();
+        index
+            .apply_saved_note(&key, "Notes/A.md", b"# A\n", 1, 1)
+            .unwrap();
+        let identity = VaultIdentity::new(uuid::Uuid::now_v7(), "/vault".into(), vec![1]);
+        let mut actor = VaultActor::new(Box::new(fs.clone()), identity, index);
+
+        let error = actor
+            .create_empty_note(std::path::Path::new("/vault/notes/a.md"))
+            .unwrap_err();
+        assert!(error.contains("case-variant"), "unexpected error: {error}");
+        assert!(
+            fs.read_if_exists(std::path::Path::new("/vault/notes/a.md"))
+                .unwrap()
+                .is_none(),
+            "refused create must not write a file"
+        );
+    }
+
     #[test]
     fn focus_throttle_within_two_seconds_does_not_rescan() {
         let fs = MemFs::new();
@@ -4482,7 +4563,7 @@ mod tests {
         let identity = VaultIdentity::new(uuid::Uuid::now_v7(), "/vault".into(), vec![1]);
         let mut actor = VaultActor::new(Box::new(fs.clone()), identity, index);
         actor.save_seq = 1;
-        actor.save_paths.insert(PathBuf::from("/vault/a.md"), 1);
+        actor.save_paths.insert(key.clone(), 1);
         let job = crate::reconcile_worker::ReconcileJob {
             id: 10,
             scope: ReconcileScope::Full,
@@ -4517,6 +4598,7 @@ mod tests {
             total: 1,
             full_scan: false,
             complete: true,
+            case_collisions: Vec::new(),
         };
         actor.apply_scan_result(&mut context, result);
         let writer = flavite_index::Writer::new(&db).unwrap();

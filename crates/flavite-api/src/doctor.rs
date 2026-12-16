@@ -97,6 +97,14 @@ impl DoctorCheck {
         self.details = Some(details.into());
         self
     }
+
+    /// Attach a fix suggestion to a check (e.g. warnings, whose
+    /// constructor takes no fix text).
+    #[must_use]
+    pub fn with_fix(mut self, fix: impl Into<String>) -> Self {
+        self.fix = Some(fix.into());
+        self
+    }
 }
 
 /// Check status.
@@ -358,6 +366,10 @@ impl DoctorChecker {
                 "graph-mirror-parity",
                 "Index cache is not present; the graph mirror is built from the first full index",
             ));
+            report.add_check(DoctorCheck::ok(
+                "case-collisions",
+                "Index cache is not present; no scan has recorded case-colliding paths",
+            ));
         } else {
             report.add_check(unresolved_links_check(conn.as_ref()));
             report.add_check(db_count_check(
@@ -371,6 +383,7 @@ impl DoctorChecker {
             report.add_check(resolver_parity_check(conn.as_ref()));
             report.add_check(change_log_health_check(conn.as_ref()));
             report.add_check(self.graph_mirror_parity_check(conn.as_ref()));
+            report.add_check(case_collisions_check(conn.as_ref()));
         }
         report.add_check(temp_check(&self.vault.root));
         report.add_check(journal_check(&self.vault.root));
@@ -711,6 +724,69 @@ fn sqlite_check(conn: Option<&Connection>, path: &Path) -> DoctorCheck {
         ),
     }
 }
+/// Case-colliding path pairs recorded by the last scan (spec D-6,
+/// `case_collisions` meta key). Collided notes are excluded from the
+/// index until the vault owner renames one side of each pair.
+fn case_collisions_check(conn: Option<&Connection>) -> DoctorCheck {
+    let name = "case-collisions";
+    let label = "Case-colliding paths";
+    let Some(conn) = conn else {
+        return DoctorCheck::error(
+            name,
+            label,
+            "Index database unavailable",
+            "Open the vault once or rebuild its cache",
+        );
+    };
+    let stored: Option<String> = match conn.query_row(
+        "SELECT value FROM meta WHERE key = 'case_collisions'",
+        [],
+        |row| row.get::<_, String>(0),
+    ) {
+        Ok(value) => Some(value),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(error) => {
+            return DoctorCheck::error(
+                name,
+                label,
+                error.to_string(),
+                "Rebuild the disposable index cache",
+            );
+        }
+    };
+    let Some(stored) = stored else {
+        return DoctorCheck::ok(name, "No case-colliding paths recorded by a scan");
+    };
+    match serde_json::from_str::<Vec<[String; 2]>>(&stored) {
+        Ok(pairs) if pairs.is_empty() => {
+            DoctorCheck::ok(name, "No case-colliding paths recorded by the last scan")
+        }
+        Ok(pairs) => {
+            let shown: Vec<String> = pairs
+                .iter()
+                .take(10)
+                .map(|[a, b]| format!("{a} ↔ {b}"))
+                .collect();
+            let mut details = format!(
+                "{} case-colliding pair(s) excluded from the index: {}",
+                pairs.len(),
+                shown.join("; ")
+            );
+            if pairs.len() > shown.len() {
+                details.push_str(&format!("; +{} more", pairs.len() - shown.len()));
+            }
+            DoctorCheck::warn(name, label, details)
+                .with_fix("Rename one file in each pair so no two paths differ only by case")
+        }
+        Err(error) => DoctorCheck::error(
+            name,
+            label,
+            format!("stored case-collision record is unreadable: {error}"),
+            "Rebuild the disposable index cache",
+        ),
+    }
+}
+
 fn db_count_check(conn: Option<&Connection>, name: &str, sql: &str, label: &str) -> DoctorCheck {
     let Some(conn) = conn else {
         return DoctorCheck::error(
@@ -1269,6 +1345,29 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use uuid::Uuid;
+
+    #[test]
+    fn case_collisions_check_reads_meta_record() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            .unwrap();
+        // No record yet: clean.
+        let check = case_collisions_check(Some(&conn));
+        assert!(check.is_ok(), "missing meta must read clean: {check:?}");
+
+        conn.execute(
+            "INSERT INTO meta VALUES ('case_collisions', ?1)",
+            rusqlite::params![r#"[["Notes/A.md","notes/a.md"],["B.md","b.md"]]"#],
+        )
+        .unwrap();
+        let check = case_collisions_check(Some(&conn));
+        assert_eq!(check.name, "case-collisions");
+        assert_eq!(check.status, CheckStatus::Warning);
+        let details = check.details.expect("warning carries details");
+        assert!(details.contains("Notes/A.md"), "details: {details}");
+        assert!(details.contains("2 case-colliding"), "details: {details}");
+        assert!(check.fix.is_some(), "warning carries a fix suggestion");
+    }
 
     #[test]
     fn doctor_check_creation() {

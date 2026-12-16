@@ -1,12 +1,14 @@
 use flavite_fs::{Fs, OsFs};
-use flavite_vault::{
-    CommandResult, OpenPolicy, SessionCommand, SessionResult, Vault, VaultConfig,
-    journal::{JournalExecutor, TransactionItemKind, TransactionItemState},
-    types::RenameStrategy,
-};
+#[cfg(unix)]
+use flavite_vault::journal::{JournalExecutor, TransactionItemKind, TransactionItemState};
+use flavite_vault::types::RenameStrategy;
+use flavite_vault::{CommandResult, OpenPolicy, SessionCommand, SessionResult, Vault, VaultConfig};
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 #[test]
 fn undo_child_process() {

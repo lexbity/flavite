@@ -35,15 +35,20 @@ fn main() -> Result<(), iced_winit::Error> {
     }
     // A windowed application cannot start without a display server; fail
     // with a clear message instead of the event loop's panic backtrace.
-    let has_display = std::env::var_os("WAYLAND_DISPLAY").is_some()
-        || std::env::var_os("WAYLAND_SOCKET").is_some()
-        || std::env::var_os("DISPLAY").is_some();
-    if !has_display {
-        eprintln!(
-            "flavite is a desktop application: no display server is available \
-             (set WAYLAND_DISPLAY or DISPLAY).\nUse `flavite-cli` for headless vault access."
-        );
-        std::process::exit(1);
+    // Linux-only check: Windows and macOS windowing need no display env
+    // vars (macOS incidentally fixed by the same gate, spec Slice 6).
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let has_display = std::env::var_os("WAYLAND_DISPLAY").is_some()
+            || std::env::var_os("WAYLAND_SOCKET").is_some()
+            || std::env::var_os("DISPLAY").is_some();
+        if !has_display {
+            eprintln!(
+                "flavite is a desktop application: no display server is available \
+                 (set WAYLAND_DISPLAY or DISPLAY).\nUse `flavite-cli` for headless vault access."
+            );
+            std::process::exit(1);
+        }
     }
     install_trace_subscriber();
     iced_winit::run(flavite_ui::accessibility::program::FlaviteProgram)

@@ -98,6 +98,27 @@ pub fn validate_vault_relative(path: &Path) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
+/// The canonical path-identity fold (windows-support spec D-6): Unicode
+/// lowercase (locale-independent `str::to_lowercase`; context-free per
+/// character — no final-sigma rule) followed by NFC normalization.
+///
+/// This MUST byte-match `flavite_syntax::text::fold_key`, which the index
+/// layer uses for link/stem/id keys — `path_key` values already stored by
+/// pool writers were produced by that function, so the order here
+/// (lowercase-then-NFC, *not* NFC-then-lowercase) is deliberate: deployed
+/// key bytes win over the spec's initial wording, and an equivalence test
+/// in `flavite-index` pins the two implementations together. The two
+/// crates cannot share the function (layering: `flavite-fs` has no
+/// internal deps, `flavite-syntax` must stay IO-free), hence the pin.
+///
+/// Applied per component by `encode_path_key` implementations (via folding
+/// the `validate_vault_relative` output whole-string — `/` boundaries make
+/// whole-string and per-component folds identical).
+#[must_use]
+pub fn fold_path_key(s: &str) -> String {
+    s.to_lowercase().nfc().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,6 +143,32 @@ mod tests {
         for good in ["notes/a.md", "COM0.txt", "normal~draft.md"] {
             assert!(validate_vault_relative(Path::new(good)).is_ok(), "{good:?}");
         }
+    }
+
+    #[test]
+    fn fold_path_key_matches_deployed_semantics() {
+        // Corpus pinned against finicky Unicode behavior; the index
+        // equivalence test asserts these equal flavite_syntax fold_key.
+        assert_eq!(fold_path_key("Notes/A.MD"), "notes/a.md");
+        assert_eq!(fold_path_key("CAFÉ.md"), "café.md");
+        assert_eq!(fold_path_key("e\u{301}.md"), "é.md", "NFC after lowercase");
+        assert_eq!(
+            fold_path_key("İ.md"),
+            "i̇.md",
+            "U+0130 lowercases to i+combining dot"
+        );
+        assert_eq!(
+            fold_path_key("ΣΣ.md"),
+            "σσ.md",
+            "no final-sigma special case in Rust lowercase"
+        );
+        assert_eq!(fold_path_key("Å.md"), "å.md");
+        // Idempotent and ASCII-stable where identity already folded.
+        assert_eq!(fold_path_key("notes/a.md"), "notes/a.md");
+        assert_eq!(
+            fold_path_key(&fold_path_key("Notes/É.md")),
+            fold_path_key("Notes/É.md")
+        );
     }
 
     #[test]
