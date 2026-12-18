@@ -135,7 +135,11 @@ fn fixture_inner(
     let identity = flavite_api::VaultIdentity::new(uuid::Uuid::now_v7(), root.clone(), vec![11]);
     // RFC-0005 S5: the fixture rides the production event spine — the
     // actor publishes every committed generation and the graph service
-    // watches, so test pumps are driven by writer events, not relays.
+    // watches, so test pumps are driven by writer events, not relays. The
+    // actor gets the same pulse channel as the Session (as `open.rs` wires
+    // it): without it a committed reconcile is invisible to the app and a
+    // catalog read taken before the commit is never retried.
+    let channels = ChannelSet::new();
     let (generation_signal, generation_watch) = flavite_index::GenerationSignal::new();
     let actor = VaultActorBuilder::new()
         .with_fs(Box::new(SharedFs(fs.clone())) as Box<dyn Fs + Send + Sync>)
@@ -143,11 +147,11 @@ fn fixture_inner(
         .with_index(
             IndexActor::with_generation_signal(&db, 1, generation_signal).expect("index actor"),
         )
+        .with_pulse_sender(channels.pulse.sender())
         .build()
         .expect("actor")
         .start()
         .expect("start");
-    let channels = ChannelSet::new();
     let session = Session::new_with_data_dir(
         identity.clone(),
         actor,

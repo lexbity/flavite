@@ -354,6 +354,28 @@ impl crate::search_sessions::SearchCaptureProvider for SessionCaptureProvider {
 /// every host payload constructor for no enforcement gain).
 const HOST_READ_GRANTS: &[crate::Capability] = &[crate::Capability::ReadNotes];
 
+/// Requesting-view identity: independent streams never supersede each
+/// other, so supersession is scoped to one `(tab, incarnation, purpose)`.
+type ViewKey = (u128, u64, QueryPurpose);
+
+fn view_key(token: &RequestToken) -> ViewKey {
+    (token.context_tab, token.incarnation, token.purpose)
+}
+
+fn view_sequence(token: &RequestToken) -> (u64, u64) {
+    (token.binding_sequence, token.request_sequence)
+}
+
+/// Completed slots plus the newest sequence already served per view.
+/// Supersession must outlive [`QueryService::drain`]: a result that was
+/// still executing when a newer one was served can never overwrite it, so
+/// the high-water mark of served results is kept, not just the ready map.
+#[derive(Default)]
+struct QuerySlots {
+    ready: BTreeMap<RequestToken, (QueryPayload, ContextQueryResult)>,
+    served: BTreeMap<ViewKey, (u64, u64)>,
+}
+
 /// Bounded async query service owned by the facade.
 pub struct QueryService {
     // Manual `Debug` below: worker handles and locks are not meaningful in
@@ -361,7 +383,7 @@ pub struct QueryService {
     jobs: crossbeam::channel::Sender<Job>,
     search_sessions: Arc<crate::search_sessions::SearchSessionService>,
     graph: Arc<arc_swap::ArcSwap<crate::GraphService>>,
-    ready: Arc<Mutex<BTreeMap<RequestToken, (QueryPayload, ContextQueryResult)>>>,
+    slots: Arc<Mutex<QuerySlots>>,
     in_flight: Arc<AtomicUsize>,
     read_resources: Arc<crate::reading::ReadResources>,
     session_nonce: u128,
@@ -389,8 +411,7 @@ impl QueryService {
     ) -> Self {
         let graph = Arc::new(arc_swap::ArcSwap::from(graph));
         let (jobs, receiver) = crossbeam::channel::bounded::<Job>(MAX_QUERY_SLOTS);
-        let ready: Arc<Mutex<BTreeMap<RequestToken, (QueryPayload, ContextQueryResult)>>> =
-            Arc::new(Mutex::new(BTreeMap::new()));
+        let slots: Arc<Mutex<QuerySlots>> = Arc::new(Mutex::new(QuerySlots::default()));
         let in_flight = Arc::new(AtomicUsize::new(0));
         let read_resources = Arc::new(crate::reading::ReadResources::default());
         // One bounded search-session registry per Session (RFC-0006 S06);
@@ -412,7 +433,7 @@ impl QueryService {
             let receiver = receiver.clone();
             let session = Arc::clone(&session);
             let graph = Arc::clone(&graph);
-            let ready = Arc::clone(&ready);
+            let slots = Arc::clone(&slots);
             let in_flight = Arc::clone(&in_flight);
             let search_sessions = Arc::clone(&search_sessions);
             workers.push(
@@ -435,7 +456,7 @@ impl QueryService {
                                         message: "Context worker failed; retry the query".into(),
                                     },
                                 );
-                            publish(&ready, &in_flight, job, result);
+                            publish(&slots, &in_flight, job, result);
                         }
                     })
                     .expect("query worker thread creation failed"),
@@ -445,7 +466,7 @@ impl QueryService {
             jobs,
             search_sessions,
             graph,
-            ready,
+            slots,
             in_flight,
             session_nonce,
             request_sequence: AtomicU64::new(0),
@@ -533,21 +554,11 @@ impl QueryService {
         Ok(token)
     }
 
-    /// Drain every completed slot. Results for superseded sequences are
-    /// already dropped here: a late sequence `n` can never overwrite or
-    /// coexist with a served `n+1` for the same requesting view.
+    /// Drain every completed slot. Supersession outlives the drain: the
+    /// served high-water mark is recorded here, so a late sequence `n` can
+    /// never overwrite or coexist with a served `n+1` for the same view.
     pub fn drain(&self) -> Vec<QueryOutcome> {
-        let mut ready = self.ready.lock_recovering();
-        let drained = std::mem::take(&mut *ready);
-        self.in_flight.fetch_sub(drained.len(), Ordering::AcqRel);
-        drained
-            .into_iter()
-            .map(|(token, (payload, result))| QueryOutcome {
-                token,
-                payload,
-                result,
-            })
-            .collect()
+        drain_slots(&self.slots, &self.in_flight)
     }
 
     /// Number of queries currently admitted but not yet served.
@@ -557,46 +568,65 @@ impl QueryService {
     }
 }
 
+/// Take every completed slot, recording the newest served sequence per view.
+fn drain_slots(slots: &Mutex<QuerySlots>, in_flight: &AtomicUsize) -> Vec<QueryOutcome> {
+    let mut slots = slots.lock_recovering();
+    let drained = std::mem::take(&mut slots.ready);
+    in_flight.fetch_sub(drained.len(), Ordering::AcqRel);
+    drained
+        .into_iter()
+        .map(|(token, (payload, result))| {
+            let served = slots.served.entry(view_key(&token)).or_insert((0, 0));
+            *served = (*served).max(view_sequence(&token));
+            QueryOutcome {
+                token,
+                payload,
+                result,
+            }
+        })
+        .collect()
+}
+
 /// Publish a result, dropping older sequences for the same requesting view.
 fn publish(
-    ready: &Mutex<BTreeMap<RequestToken, (QueryPayload, ContextQueryResult)>>,
+    slots: &Mutex<QuerySlots>,
     in_flight: &AtomicUsize,
     job: Job,
     result: ContextQueryResult,
 ) {
-    let mut slots = ready.lock_recovering();
-    // Superseded results for the same view identity are discarded in both
-    // directions: a late sequence n can never overwrite or coexist with an
-    // already-served n+1, and older entries never outlive a newer one.
-    let same_view = |token: &RequestToken| {
-        token.context_tab == job.token.context_tab
-            && token.incarnation == job.token.incarnation
-            && token.purpose == job.token.purpose
-    };
-    let newer_exists = slots.keys().any(|token| {
-        same_view(token)
-            && (token.binding_sequence, token.request_sequence)
-                > (job.token.binding_sequence, job.token.request_sequence)
-    });
-    if !newer_exists {
-        let superseded: Vec<RequestToken> = slots
-            .keys()
-            .filter(|token| {
-                same_view(token)
-                    && (token.binding_sequence, token.request_sequence)
-                        < (job.token.binding_sequence, job.token.request_sequence)
-            })
-            .copied()
-            .collect();
-        for token in superseded {
-            if slots.remove(&token).is_some() {
-                in_flight.fetch_sub(1, Ordering::AcqRel);
-            }
-        }
-        slots.insert(job.token, (job.payload, result));
-    } else {
+    let mut slots = slots.lock_recovering();
+    let view = view_key(&job.token);
+    let sequence = view_sequence(&job.token);
+    // The newer result may already have been drained: the high-water mark,
+    // not the ready map, is the authority on what the view has served.
+    let served = slots
+        .served
+        .get(&view)
+        .is_some_and(|served| *served >= sequence);
+    // An undrained newer result supersedes this one in both directions:
+    // out-of-order worker completion must not pair them in the ready map.
+    let newer_ready = slots
+        .ready
+        .keys()
+        .any(|token| view_key(token) == view && view_sequence(token) > sequence);
+    if served || newer_ready {
         in_flight.fetch_sub(1, Ordering::AcqRel);
+        return;
     }
+    // Superseded results for the same view identity are discarded before
+    // the newer one lands, so an older entry never outlives it in `ready`.
+    let superseded: Vec<RequestToken> = slots
+        .ready
+        .keys()
+        .filter(|token| view_key(token) == view && view_sequence(token) < sequence)
+        .copied()
+        .collect();
+    for token in superseded {
+        if slots.ready.remove(&token).is_some() {
+            in_flight.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    slots.ready.insert(job.token, (job.payload, result));
 }
 
 /// Execute one query against the Session read surface.
@@ -1099,6 +1129,90 @@ fn link_excerpt(text: &str, stem: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn token(sequence: u64) -> RequestToken {
+        RequestToken {
+            session_nonce: 7,
+            purpose: QueryPurpose::Catalog,
+            context_tab: crate::queries::CATALOG_CONTEXT_TAB,
+            incarnation: 1,
+            binding_sequence: sequence,
+            request_sequence: sequence,
+        }
+    }
+
+    fn job(sequence: u64) -> Job {
+        Job {
+            token: token(sequence),
+            payload: QueryPayload::Catalog { limit: 1 },
+        }
+    }
+
+    fn served_sequences() -> Vec<u64> {
+        let slots = Mutex::new(QuerySlots::default());
+        let in_flight = AtomicUsize::new(0);
+        // The newer result is served first…
+        in_flight.fetch_add(1, Ordering::AcqRel);
+        publish(&slots, &in_flight, job(2), ContextQueryResult::Updating);
+        let served = drain_slots(&slots, &in_flight);
+        // …then the older one finishes late.
+        in_flight.fetch_add(1, Ordering::AcqRel);
+        publish(&slots, &in_flight, job(1), ContextQueryResult::Updating);
+        let late = drain_slots(&slots, &in_flight);
+        assert_eq!(in_flight.load(Ordering::Acquire), 0);
+        served
+            .into_iter()
+            .chain(late)
+            .map(|outcome| outcome.token.request_sequence)
+            .collect()
+    }
+
+    #[test]
+    fn a_late_result_older_than_a_served_one_never_lands() {
+        // Regression: supersession used to be checked only against the ready
+        // map, so a result still executing when a newer one was drained could
+        // be published afterwards and regress the view (catalog_tickets.rs
+        // quarantined "a stale page must never land after the newest").
+        assert_eq!(served_sequences(), [2]);
+    }
+
+    #[test]
+    fn an_older_result_in_ready_is_superseded_before_the_drain() {
+        // Workers complete out of order: the older result may be published
+        // either before or after the newer one, but never outlives it.
+        for order in [[1, 2], [2, 1]] {
+            let slots = Mutex::new(QuerySlots::default());
+            let in_flight = AtomicUsize::new(0);
+            for sequence in order {
+                in_flight.fetch_add(1, Ordering::AcqRel);
+                publish(
+                    &slots,
+                    &in_flight,
+                    job(sequence),
+                    ContextQueryResult::Updating,
+                );
+            }
+            let served = drain_slots(&slots, &in_flight);
+            assert_eq!(served.len(), 1, "order {order:?}");
+            assert_eq!(served[0].token.request_sequence, 2, "order {order:?}");
+            assert_eq!(in_flight.load(Ordering::Acquire), 0, "order {order:?}");
+        }
+    }
+
+    #[test]
+    fn supersession_is_scoped_to_the_requesting_view() {
+        let slots = Mutex::new(QuerySlots::default());
+        let in_flight = AtomicUsize::new(0);
+        in_flight.fetch_add(1, Ordering::AcqRel);
+        publish(&slots, &in_flight, job(2), ContextQueryResult::Updating);
+        let _ = drain_slots(&slots, &in_flight);
+        // Another purpose on the same tab is an independent stream.
+        let mut other = job(1);
+        other.token.purpose = QueryPurpose::LinkVerdicts;
+        in_flight.fetch_add(1, Ordering::AcqRel);
+        publish(&slots, &in_flight, other, ContextQueryResult::Updating);
+        assert_eq!(drain_slots(&slots, &in_flight).len(), 1);
+    }
 
     #[test]
     fn link_excerpt_finds_the_first_mentioning_link_line() {
