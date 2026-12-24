@@ -420,6 +420,8 @@ pub struct VaultActorHandle {
     autosave_failures_total: Arc<std::sync::atomic::AtomicU64>,
     rename_items_skipped_total: Arc<std::sync::atomic::AtomicU64>,
     startup_ready: Receiver<()>,
+    /// Closed by the actor as it exits (see [`Self::shutdown_and_wait`]).
+    exited: Receiver<()>,
     catalog: Arc<CatalogPublication>,
 }
 
@@ -434,6 +436,22 @@ impl VaultActorHandle {
                     VaultActorError::ChannelDisconnected
                 }
             })
+    }
+
+    /// Ask the actor to stop after the work already admitted, and wait
+    /// (bounded) for it to exit. The shutdown marker is queued behind that
+    /// work, so a pending save or rename still completes; only the wait is
+    /// bounded. Returns whether the actor is known to have stopped.
+    ///
+    /// This is the lifecycle half of a vault drop: the index is shared with
+    /// whatever opens the vault next, so the actor must not keep applying
+    /// queued filesystem hints after its owner is gone.
+    pub fn shutdown_and_wait(&self, timeout: std::time::Duration) -> bool {
+        let _ = self.sender.send(VaultActorMsg::Shutdown);
+        match self.exited.recv_timeout(timeout) {
+            Ok(()) | Err(crossbeam::channel::RecvTimeoutError::Disconnected) => true,
+            Err(crossbeam::channel::RecvTimeoutError::Timeout) => false,
+        }
     }
 
     /// Get the lossless external-change stream for Session processing.
@@ -1090,6 +1108,9 @@ pub struct VaultActor {
     reconcile_scan_signal: Option<Sender<()>>,
     watcher_start_failure: Option<String>,
     startup_ready_sender: Option<Sender<()>>,
+    /// Signalled once as the actor exits, so the vault owner can wait for the
+    /// stop before releasing the vault to a successor instance.
+    exited_sender: Option<Sender<()>>,
 }
 
 struct ReconcileContext {
@@ -1219,6 +1240,7 @@ impl VaultActor {
             reconcile_scan_signal: None,
             watcher_start_failure: None,
             startup_ready_sender: None,
+            exited_sender: None,
         }
     }
 
@@ -1235,6 +1257,7 @@ impl VaultActor {
         #[cfg(test)]
         let patch_sender_for_handle = buffer_patch_sender.clone();
         let (startup_ready_sender, startup_ready) = bounded(1);
+        let (exited_sender, exited) = bounded(1);
         let catalog = Arc::clone(&self.catalog);
         let drift_found_total = Arc::clone(&self.drift_found_total);
         let autosave_failures_total = Arc::clone(&self.autosave_failures_total);
@@ -1245,6 +1268,7 @@ impl VaultActor {
         self.event_sender = event_sender;
         self.buffer_patch_sender = buffer_patch_sender;
         self.startup_ready_sender = Some(startup_ready_sender);
+        self.exited_sender = Some(exited_sender);
 
         let is_running = Arc::new(AtomicBool::new(false));
 
@@ -1268,6 +1292,7 @@ impl VaultActor {
             autosave_failures_total,
             rename_items_skipped_total,
             startup_ready,
+            exited,
             catalog,
         })
     }
@@ -1530,6 +1555,9 @@ impl VaultActor {
             tracing::error!(%error, "final search acknowledgement drain failed");
         }
 
+        if let Some(exited) = self.exited_sender.take() {
+            let _ = exited.send(());
+        }
         is_running.store(false, Ordering::SeqCst);
         info!("VaultActor stopped");
     }
@@ -2859,13 +2887,25 @@ impl VaultActor {
     ) -> Option<PathBuf> {
         // Capture display case BEFORE removal (spec D-6): the folded key
         // cannot reconstruct it.
-        let display = self.index.display_path_for_key(key).ok().flatten();
-        if !self.index.remove_note_path(key).unwrap_or(false) {
-            return None;
+        let shown = self.index.display_path_for_key(key).ok().flatten();
+        let outcome = self.index.remove_note_path(key);
+        match outcome {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(failure) => {
+                // A persistent lock or write failure leaves the entry in the
+                // index; the next full scan retries it. Never claim success.
+                tracing::warn!(
+                    path = ?shown,
+                    error = %failure,
+                    "reconcile removal failed; the next full scan retries it"
+                );
+                return None;
+            }
         }
         summary.removed = summary.removed.saturating_add(1);
         self.record_drift();
-        display.map(|display| self.identity.root.join(display))
+        shown.map(|display| self.identity.root.join(display))
     }
 
     fn saved_after_watermark(&self, key: &[u8], watermark: u64) -> bool {
@@ -4461,7 +4501,10 @@ mod tests {
         scan_finished
             .recv_timeout(std::time::Duration::from_secs(2))
             .unwrap();
-        let _ = actor.send(VaultActorMsg::Shutdown);
+        assert!(
+            actor.shutdown_and_wait(std::time::Duration::from_secs(5)),
+            "shutdown_and_wait must observe the actor exit"
+        );
         assert!(matches!(
             scan_finished.recv_timeout(std::time::Duration::from_secs(2)),
             Err(crossbeam::channel::RecvTimeoutError::Disconnected)

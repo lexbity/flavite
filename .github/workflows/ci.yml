@@ -1,11 +1,11 @@
 # CI — required gate (Phases 1/3/4/7 of
 # devdocs/plans/ci-gate-backend-headless-2026-11-08.md).
 #
-# Thin caller: all gate logic lives in justfile recipes. The required check is
-# the `gate` job, which runs `just gate` as its first substantive step and
-# NOTHING may run before it in the job — an early failure must never skip the
-# test gate (audit 2026-11-08 finding C2: the G0 step was skipped in 52/52
-# observed runs because visual steps preceded it).
+# Thin caller: all gate logic lives in justfile recipes. The required checks
+# are the three `gate-*` jobs, each of which runs its G0 checks as its FIRST
+# substantive step and NOTHING may run before them in the job — an early
+# failure must never skip the test gate (audit 2026-11-08 finding C2: the G0
+# step was skipped in 52/52 observed runs because visual steps preceded it).
 #
 # Scope: backend + headless tests only, LINUX ONLY. flavite does not support
 # macOS/Windows yet (deferred by product decision, 2026-11-09) — those legs
@@ -14,7 +14,8 @@
 # features used by the xtask fs-semantics probe (Win32_Storage_FileSystem etc.).
 # Re-enable by adding the OS to the matrix below.
 #
-# Jobs (all required; enumerated in the main ruleset in Phase 8):
+# Jobs (gate-* are required on PRs and pushes; linux-extras-* and probe-* run
+# on pushes only; enumerated in the main ruleset in Phase 8):
 #   gate-fmt-clippy   G0 part 1 — `just fmt` + `just clippy`
 #   gate-test         G0 part 2 — `just test` + `just fault-tests`
 #   gate-meta         G0 part 3 (`just lint-arch` + `just arch-check` +
@@ -118,11 +119,19 @@ jobs:
           key: ubuntu-26.04-rust-${{ hashFiles('Cargo.lock') }}
           # PR runs may only read the cache, never write it (cache-poisoning).
           lookup-only: ${{ github.event_name == 'pull_request' }}
+          # lookup-only alone still saves a fresh cache on a PR miss;
+          # save-if closes the fork cache-poisoning path.
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       # Installs rust components, nightly, cargo sub-tools (prebuilt via the
       # pinned cargo-binstall — see xtask/src/setup.rs), and rg (the
       # source-gate scripts require it; runners don't ship it — audit H4).
       - name: Setup (tools + nightly + rg)
+        # GITHUB_TOKEN gives cargo-binstall the 5000 req/h GitHub API quota
+        # instead of the shared-IP 60 req/h limit (which made it wait 60 s
+        # per tool and compile all five from source, ~10 min per cold job).
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: just setup
 
       - name: fmt + clippy
@@ -148,8 +157,16 @@ jobs:
         with:
           key: ubuntu-26.04-rust-${{ hashFiles('Cargo.lock') }}
           lookup-only: ${{ github.event_name == 'pull_request' }}
+          # lookup-only alone still saves a fresh cache on a PR miss;
+          # save-if closes the fork cache-poisoning path.
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       - name: Setup (tools + nightly + rg)
+        # GITHUB_TOKEN gives cargo-binstall the 5000 req/h GitHub API quota
+        # instead of the shared-IP 60 req/h limit (which made it wait 60 s
+        # per tool and compile all five from source, ~10 min per cold job).
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: just setup
 
       - name: test + fault-tests
@@ -180,8 +197,16 @@ jobs:
         with:
           key: ubuntu-26.04-rust-${{ hashFiles('Cargo.lock') }}
           lookup-only: ${{ github.event_name == 'pull_request' }}
+          # lookup-only alone still saves a fresh cache on a PR miss;
+          # save-if closes the fork cache-poisoning path.
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       - name: Setup (tools + nightly + rg)
+        # GITHUB_TOKEN gives cargo-binstall the 5000 req/h GitHub API quota
+        # instead of the shared-IP 60 req/h limit (which made it wait 60 s
+        # per tool and compile all five from source, ~10 min per cold job).
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: just setup
 
       # NOTE: no GPU adapter is required on any gate leg —
@@ -362,8 +387,16 @@ jobs:
         with:
           key: ubuntu-26.04-rust-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('fuzz/Cargo.lock') }}
           lookup-only: ${{ github.event_name == 'pull_request' }}
+          # lookup-only alone still saves a fresh cache on a PR miss;
+          # save-if closes the fork cache-poisoning path.
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       - name: Setup (tools + nightly + rg)
+        # GITHUB_TOKEN gives cargo-binstall the 5000 req/h GitHub API quota
+        # instead of the shared-IP 60 req/h limit (which made it wait 60 s
+        # per tool and compile all five from source, ~10 min per cold job).
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: just setup
 
       - name: Disk preflight (after cache restore)
@@ -418,8 +451,16 @@ jobs:
         with:
           key: ubuntu-26.04-rust-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('fuzz/Cargo.lock') }}
           lookup-only: ${{ github.event_name == 'pull_request' }}
+          # lookup-only alone still saves a fresh cache on a PR miss;
+          # save-if closes the fork cache-poisoning path.
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       - name: Setup (tools + nightly + rg)
+        # GITHUB_TOKEN gives cargo-binstall the 5000 req/h GitHub API quota
+        # instead of the shared-IP 60 req/h limit (which made it wait 60 s
+        # per tool and compile all five from source, ~10 min per cold job).
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: just setup
 
       - name: Disk preflight (after cache restore)
@@ -472,8 +513,16 @@ jobs:
         with:
           key: ubuntu-26.04-rust-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('fuzz/Cargo.lock') }}
           lookup-only: ${{ github.event_name == 'pull_request' }}
+          # lookup-only alone still saves a fresh cache on a PR miss;
+          # save-if closes the fork cache-poisoning path.
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       - name: Setup (tools + nightly + rg)
+        # GITHUB_TOKEN gives cargo-binstall the 5000 req/h GitHub API quota
+        # instead of the shared-IP 60 req/h limit (which made it wait 60 s
+        # per tool and compile all five from source, ~10 min per cold job).
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: just setup
 
       - name: Disk preflight (after cache restore)
@@ -523,6 +572,9 @@ jobs:
         with:
           key: ubuntu-26.04-rust-${{ hashFiles('Cargo.lock') }}
           lookup-only: ${{ github.event_name == 'pull_request' }}
+          # lookup-only alone still saves a fresh cache on a PR miss;
+          # save-if closes the fork cache-poisoning path.
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Watcher probe scenarios 1-3 with self-check (C1)
         run: just spike-watcher --scenarios 1,2,3 --self-check --json target/watcher-report.json
       - name: Upload report
@@ -551,6 +603,9 @@ jobs:
         with:
           key: ubuntu-26.04-rust-${{ hashFiles('Cargo.lock') }}
           lookup-only: ${{ github.event_name == 'pull_request' }}
+          # lookup-only alone still saves a fresh cache on a PR miss;
+          # save-if closes the fork cache-poisoning path.
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: fs-semantics probe, all scenarios, with self-check (C2)
         run: just spike-fs --scenarios all --self-check --json target/fs-report.json
       - name: Upload report
@@ -579,6 +634,9 @@ jobs:
         with:
           key: ubuntu-26.04-rust-${{ hashFiles('Cargo.lock') }}
           lookup-only: ${{ github.event_name == 'pull_request' }}
+          # lookup-only alone still saves a fresh cache on a PR miss;
+          # save-if closes the fork cache-poisoning path.
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Search probe, 2k notes, with self-check (C3)
         run: just spike-search --scenarios all --notes 2000 --self-check --json target/search-report.json
       - name: Upload report
@@ -607,6 +665,9 @@ jobs:
         with:
           key: ubuntu-26.04-rust-${{ hashFiles('Cargo.lock') }}
           lookup-only: ${{ github.event_name == 'pull_request' }}
+          # lookup-only alone still saves a fresh cache on a PR miss;
+          # save-if closes the fork cache-poisoning path.
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: DB probe, 2k notes, with self-check (C4)
         run: just spike-db --scenarios all --notes 2000 --dir target/db-probe --self-check --json target/db-report.json
       - name: Upload report

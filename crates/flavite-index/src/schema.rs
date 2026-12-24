@@ -7,6 +7,20 @@
 use rusqlite::{Connection, Result, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::time::Duration;
+
+/// How long a connection waits for a competing writer before surfacing
+/// `SQLITE_BUSY`. WAL admits one writer at a time across every connection and
+/// process sharing the vault cache; a transient overlap (a previous vault
+/// instance still draining its queue, an in-flight checkpoint) must wait,
+/// never fail the apply that happened to lose the race.
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Apply the PRAGMA every index connection shares.
+pub(crate) fn configure_connection(conn: &Connection) -> Result<()> {
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    Ok(())
+}
 
 /// Current schema major version.
 /// This is used in the cache path: `<os-cache>/flavite/<vault-uuid>/v<schema-major>/`
@@ -243,7 +257,9 @@ impl ValueType {
     reason = "one transaction's worth of §4.3 DDL; splitting it would only relocate SQL strings"
 )]
 pub fn create_schema(conn: &mut Connection) -> Result<()> {
-    // PRAGMAs - must be set before creating tables and before starting transaction
+    // PRAGMAs - must be set before creating tables and before starting transaction.
+    // Set the busy timeout first: switching journal_mode also needs a write lock.
+    configure_connection(conn)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
 
@@ -514,7 +530,9 @@ pub fn open_or_init(path: &Path) -> Result<Connection> {
             | rusqlite::OpenFlags::SQLITE_OPEN_URI,
     )?;
 
-    // Enable WAL mode and foreign keys
+    // Enable WAL mode and foreign keys; the busy timeout must precede the
+    // journal_mode pragma, which itself takes a write lock.
+    configure_connection(&conn)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
 

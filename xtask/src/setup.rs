@@ -309,6 +309,13 @@ pub fn setup() -> Result<()> {
     // 3. Cargo sub-tools — pinned versions, PREBUILT via cargo-binstall when
     // available (seconds even on a cold runner); `cargo install --locked`
     // (source compile, minutes) is only the fallback.
+    //
+    // Resolve all missing tools in ONE binstall invocation with
+    // `--disable-strategies compile`: five sequential invocations pay the
+    // GitHub API rate limit (403 -> 60 s retry per tool) and binstall's
+    // default compile strategy silently builds every tool from source
+    // (~10 min cold on CI). Pass GITHUB_TOKEN in CI to get the 5000 req/h
+    // quota; without it the source-build fallback still works locally.
     println!("[3/3] Cargo sub-tools (pinned; prebuilt via cargo-binstall)");
     install_binstall()?;
     let tools: [(&str, &str); 5] = [
@@ -318,41 +325,63 @@ pub fn setup() -> Result<()> {
         ("cargo-llvm-cov", "0.9.1"),
         ("cargo-shear", "1.14.0"),
     ];
-    for (name, version) in &tools {
+    let missing: Vec<(&str, &str)> = tools
+        .iter()
+        .copied()
+        .filter(|(name, _)| !on_path(name))
+        .collect();
+    for (name, _) in &tools {
         if on_path(name) {
             println!("  ✓ {name} already installed");
-            continue;
         }
-        let spec = format!("{name}@{version}");
-        if on_path("cargo-binstall") {
-            println!("  → {spec} (prebuilt via cargo-binstall)");
-            let ok = Command::new("cargo")
-                .args(["binstall", "--no-confirm", &spec])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if ok && on_path(name) {
-                println!("  ✓ {name} {version} installed (prebuilt)");
-                continue;
-            }
-            println!("  ⚠ prebuilt install failed for {spec}; falling back to source build");
-        }
-        println!("  → installing {name} {version} from source (slow)...");
-        // cargo-shear's source build needs nightly; the prebuilt path does not.
-        let mut cmd = Command::new("cargo");
-        if *name == "cargo-shear" {
-            cmd.arg("+nightly");
-        }
-        cmd.args(["install", name, "--locked", "--version", version]);
-        let status = cmd
+    }
+    let mut prebuilt_ok = missing.is_empty();
+    if !missing.is_empty() && on_path("cargo-binstall") {
+        let specs: Vec<String> = missing
+            .iter()
+            .map(|(name, version)| format!("{name}@{version}"))
+            .collect();
+        println!("  → {} (prebuilt via cargo-binstall)", specs.join(" "));
+        let ok = Command::new("cargo")
+            .arg("binstall")
+            .args([
+                "--no-confirm",
+                "--disable-strategies",
+                "compile",
+                "--locked",
+            ])
+            .args(&specs)
             .status()
-            .with_context(|| format!("failed to spawn cargo install {name}"))?;
-        if !status.success() || !on_path(name) {
-            anyhow::bail!(
-                "failed to install {name} {version} (both prebuilt and source paths failed)"
-            );
+            .map(|s| s.success())
+            .unwrap_or(false);
+        prebuilt_ok = ok && missing.iter().all(|(name, _)| on_path(name));
+        if prebuilt_ok {
+            for (name, version) in &missing {
+                println!("  ✓ {name} {version} installed (prebuilt)");
+            }
+        } else {
+            println!("  ⚠ prebuilt install failed; falling back to source builds");
         }
-        println!("  ✓ {name} {version} installed (source)");
+    }
+    if !prebuilt_ok {
+        for (name, version) in missing {
+            println!("  → installing {name} {version} from source (slow)...");
+            // cargo-shear's source build needs nightly; the prebuilt path does not.
+            let mut cmd = Command::new("cargo");
+            if name == "cargo-shear" {
+                cmd.arg("+nightly");
+            }
+            cmd.args(["install", name, "--locked", "--version", version]);
+            let status = cmd
+                .status()
+                .with_context(|| format!("failed to spawn cargo install {name}"))?;
+            if !status.success() || !on_path(name) {
+                anyhow::bail!(
+                    "failed to install {name} {version} (both prebuilt and source paths failed)"
+                );
+            }
+            println!("  ✓ {name} {version} installed (source)");
+        }
     }
 
     // ripgrep: required by scripts/check-workspace-contracts.sh,

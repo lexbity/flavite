@@ -338,22 +338,29 @@ impl Vault {
         &self.config
     }
 
-    /// Close the vault.
+    /// Close the vault. [`Drop`] stops and waits for the actor so this
+    /// instance cannot apply queued hints after a successor opens the vault.
     pub fn close(self) {
         info!("Closing vault: {}", self.identity.root.display());
-
-        // Shutdown sequence:
-        // 1. Notify actor to shutdown
-        let _ = self.actor.try_send(crate::actor::VaultActorMsg::Shutdown);
-
-        // 2. The actor handle, session, etc. will be dropped
-        // which will clean up resources
     }
 }
 
 impl Drop for Vault {
     fn drop(&mut self) {
         debug!("Vault dropped: {}", self.identity.root.display());
+        // The actor shares the vault index with whatever opens this vault
+        // next. Stopping it here (and waiting for the stop) keeps its
+        // already-queued filesystem hints from being applied after a
+        // successor's initial scan has settled the index.
+        if !self
+            .actor
+            .shutdown_and_wait(std::time::Duration::from_secs(5))
+        {
+            tracing::warn!(
+                root = %self.identity.root.display(),
+                "vault actor did not stop within the shutdown budget"
+            );
+        }
     }
 }
 

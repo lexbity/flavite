@@ -11,9 +11,11 @@ tier3 = 0.0
 
 # Temporary, reviewed waivers from the fresh workspace coverage run on
 # 2026-10-28. Each expires after 30 days; expired or malformed waivers fail G1.
-# flavite-fs and flavite-index have since cleared their permanent 90% floors
-# and their waivers were removed. flavite-vault remains below 90% until the
-# journal-recovery/actor-shutdown branches gain deterministic fault cases.
+# flavite-fs, flavite-index and flavite-syntax have since cleared their
+# permanent 90% floors and their waivers were removed (flavite-syntax: 90.6%
+# on 2026-12-24, after the HTML block state machine corpus landed).
+# flavite-vault remains below 90% until the journal-recovery/actor-shutdown
+# branches gain deterministic fault cases.
 # Renewed 2026-12-15 at a HIGHER floor (85.0 > 84.4) after the prior waiver
 # expired: measured 85.4%; the gap is the pre-existing replace/session/
 # history branches, not the windows-support slices (their files measure
@@ -22,11 +24,6 @@ tier3 = 0.0
 floor = 85.0
 expires = "2027-01-14"
 reason = "Actor shutdown and uncommon journal-recovery branches remain uncovered; add deterministic fault cases before expiry."
-
-[waivers.flavite-syntax]
-floor = 87.5
-expires = "2026-12-21"
-reason = "HTML block state machine (types 1-7) landed 2026-11-21; line-start comment/PI/CDATA/declaration/script-close/type-7 corpus fixtures are pending. Add fixtures + goldens to clear the permanent 90% floor before expiry."
 
 [crates]
 # Crate → tier mapping. A crate with zero executable lines reports N/A

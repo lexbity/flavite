@@ -37,6 +37,8 @@ jobs:
           key: ubuntu-26.04-rust-${{ hashFiles('Cargo.lock') }}
 
       - name: Setup (tools + nightly + rg)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: just setup
 
       # Linux only: lavapipe, so the wgpu half of the shader gate has a

@@ -326,6 +326,10 @@ impl ReadPool {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
         )?;
 
+        // Wait out a competing writer/checkpoint before the journal_mode
+        // pragma (which takes a write lock) or any read query.
+        crate::schema::configure_connection(&conn)?;
+
         // Enable WAL mode (read-only connections can use WAL)
         conn.pragma_update(None, "journal_mode", "WAL")?;
 
@@ -505,6 +509,11 @@ impl Writer {
                 | OpenFlags::SQLITE_OPEN_URI
                 | OpenFlags::SQLITE_OPEN_CREATE,
         )?;
+
+        // A competing writer (a draining vault instance, a checkpoint) is a
+        // transient overlap: wait for it instead of failing the apply. Set the
+        // busy timeout before the journal_mode pragma, which takes a write lock.
+        crate::schema::configure_connection(&conn)?;
 
         // Enable WAL mode
         conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -1294,7 +1303,10 @@ impl IndexActor {
         let tx = self
             .writer
             .conn
-            .transaction()
+            // Take the write lock up front: a deferred transaction that reads
+            // first can fail to upgrade (SQLITE_BUSY_SNAPSHOT) when another
+            // writer commits in between, which no busy timeout can wait out.
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| error.to_string())?;
         let epoch = get_meta_u64(&tx, MetaKey::Epoch)
             .map_err(|error| error.to_string())?
@@ -2760,6 +2772,53 @@ mod tests {
         assert_eq!(stats.available, DEFAULT_POOL_SIZE);
         assert_eq!(stats.in_use, 0);
         assert_eq!(stats.max_size, DEFAULT_POOL_SIZE);
+    }
+
+    #[test]
+    fn every_connection_waits_out_a_competing_writer() {
+        // WAL admits one writer across connections and processes; without a
+        // busy timeout a transient overlap surfaces as SQLITE_BUSY and the
+        // losing apply is silently lost (the reopen scan's removal failed
+        // with "database is locked").
+        let temp = NamedTempFile::new().unwrap();
+        let path = temp.path();
+        drop(crate::schema::open_or_init(path).unwrap());
+        let expected = i64::try_from(crate::schema::BUSY_TIMEOUT.as_millis()).unwrap();
+        let writer = Writer::new(path).unwrap();
+        let timeout: i64 = writer
+            .conn()
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(timeout, expected, "writer waits for a competing writer");
+        let reader = ReadPool::open_read_only(&path.to_string_lossy()).unwrap();
+        let timeout: i64 = reader
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(timeout, expected, "readers wait for a checkpointing writer");
+    }
+
+    #[test]
+    fn apply_waits_out_a_competing_writer_instead_of_failing_busy() {
+        // The full lifecycle proof of the busy timeout + Immediate transaction:
+        // a competing writer holding the WAL write lock must delay the apply,
+        // not surface SQLITE_BUSY / SQLITE_BUSY_SNAPSHOT and silently drop it.
+        let temp = NamedTempFile::new().unwrap();
+        let path = temp.path();
+        drop(crate::open_or_init(path).unwrap());
+        let mut index = IndexActor::new(path, 1).unwrap();
+        let mut blocker = crate::open_or_init(path).unwrap();
+        let hold = std::thread::spawn(move || {
+            let tx = blocker
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            tx.commit().unwrap();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        index
+            .apply_saved_note_retried(b"a.md", "a.md", b"body", 10_000_000_000, 10_000_000_000)
+            .unwrap();
+        hold.join().unwrap();
     }
 
     #[test]

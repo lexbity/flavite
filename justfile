@@ -63,7 +63,9 @@ reconcile-bench:
 # graph-mirror synchronize wall, the RFC-0005 S4 materialization and
 # allocation gates, and the flavite-graph 50k-node build smoke.
 bench-scale:
-    cargo test --workspace --release -- --ignored --nocapture
+    # --no-fail-fast: one flaky perf assertion must not hide the remaining
+    # ignored gates in the weekly advisory run.
+    cargo test --workspace --release --locked --no-fail-fast -- --ignored --nocapture
 
 # RFC-0008 S1: scoped release benches for the edit/shaping paths (S1-T3).
 # Runs the ignored `perf_keystroke.rs` (buffer) and `perf_shaping.rs`
@@ -160,9 +162,9 @@ spike-search *args: ensure-mold
 spike-db *args: ensure-mold
     cargo run -p xtask --bin s4_db_probe -- {{args}}
 
-# G0 — local fast gate (§10.3): fmt + clippy + test + arch check + workspace
-# source contracts. ≤ 5 min budget. Runs on every OS: the contracts script is
-# headless and platform-independent (needs `rg`, installed by `just setup`).
+# G0 — local fast gate (§10.3): fmt + clippy + test + fault-tests + arch check
+# + workspace source contracts. CI splits these across gate-fmt-clippy,
+# gate-test and gate-meta on ubuntu-26.04; local `just gate` composes them.
 gate: fmt clippy test fault-tests lint-arch arch-check workspace-contracts
     @just gc
     @echo "G0 passed (fmt + clippy + test + arch check + workspace contracts)."
@@ -452,8 +454,6 @@ ui-visual-setup:
     sudo apt-get update
     sudo apt-get install -y --no-install-recommends xvfb xdotool imagemagick python3-pil tesseract-ocr
 
-# Full cleanup (§10.10): removes target/, fuzz/target/, fuzz/artifacts/,
-# profiling intermediates. Pass --dry-run to preview without removing.
 # RFC-0003 §16.1: headless workspace gates. During partial implementation
 # the profile argument limits scope to capabilities not yet shipped; it can
 # never disable a completed slice's gate (W01 runs additively inside W02+).
@@ -466,7 +466,7 @@ workspace-gate profile="W09":
     case "{{profile}}" in
         W0[1-9]) slice="{{profile}}"; stage="${slice#W0}" ;;
         W1[012]) slice="{{profile}}"; stage="${slice#W}" ;;
-        *) echo "Expected W01–W11" >&2; exit 2 ;;
+        *) echo "Expected W01–W12" >&2; exit 2 ;;
     esac
     just workspace-contracts "{{profile}}"
     cargo test -p xtask --test workspace_gates

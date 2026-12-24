@@ -1,9 +1,14 @@
 # Weekly deep runs (advisory, NOT a required check) — the re-homed home for
 # the long/deep checks that were orphaned when weekly.yml and nightly.yml
 # were removed on 2026-11-09:
-#   - fuzz-long: 1 h per fuzz target, one matrix leg each (D-10/FR-10). The
+#   - fuzz-long: 25 min per fuzz target, one matrix leg each (D-10/FR-10). The
 #     per-PR drift gate (`just fuzz-build`) and the 60 s/target smoke run
-#     live in ci.yml's linux-extras-msrv-fuzz job.
+#     live in ci.yml's linux-extras-msrv-fuzz job. The window was reduced from
+#     1 h on 2026-12-24: setup + build took ~18 min on a cold runner (the
+#     unauthenticated cargo-binstall rate limit forced 10 min of source
+#     builds), so a 1 h fuzz run exceeded the 75 min job timeout
+#     (link_insertion was cancelled mid-run, losing its crash artifacts) and
+#     emitted ~60k lines of libFuzzer corpus chatter.
 #   - bench-scale: the 50k-note release-mode perf gate (FR-17), home of the
 #     wall-clock tests quarantined out of the per-PR gate.
 #
@@ -31,7 +36,8 @@ jobs:
   fuzz-long:
     name: fuzz-long (${{ matrix.target }})
     runs-on: ubuntu-26.04
-    timeout-minutes: 75
+    # 25 min fuzz + cold setup/build + artifact upload, with headroom.
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       # Static list on purpose (a runtime-generated matrix trips zizmor's
@@ -64,12 +70,31 @@ jobs:
           fi
 
       - name: Setup (tools + nightly + rg)
+        # Authenticate cargo-binstall (5000 req/h vs shared-IP 60 req/h)
+        # so prebuilt tools install in seconds rather than compiling.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: just setup
 
       # --target x86_64-unknown-linux-gnu: cargo-fuzz's musl default hard-errors
       # with -Zsanitizer=address on current nightlies (see justfile fuzz recipes).
-      - name: Long fuzz (1 h, ${{ matrix.target }})
-        run: cd fuzz && cargo +nightly fuzz run ${{ matrix.target }} --target x86_64-unknown-linux-gnu -- -max_total_time=3600 -rss_limit_mb=4096
+      # libFuzzer prints a NEW/REDUCE line per corpus change (~60k lines in an
+      # hour): keep a 500-event heartbeat plus every diagnostic/crash line so
+      # failures stay visible without flooding the job log.
+      - name: Long fuzz (25 min, ${{ matrix.target }})
+        run: |
+          set -o pipefail
+          cd fuzz
+          cargo +nightly fuzz run ${{ matrix.target }} --target x86_64-unknown-linux-gnu \
+            -- -max_total_time=1500 -rss_limit_mb=4096 -print_final_stats=1 \
+            2>&1 | awk '
+              /^#[0-9]+[[:space:]]+(NEW|REDUCE)[[:space:]]/ {
+                n++
+                if (n % 500 == 0) { print; fflush() }
+                next
+              }
+              { print; fflush() }
+            '
 
       - name: Upload crash artifacts
         if: always()
@@ -98,6 +123,10 @@ jobs:
           key: ubuntu-26.04-rust-${{ hashFiles('Cargo.lock') }}
 
       - name: Setup (tools + nightly + rg)
+        # Authenticate cargo-binstall (5000 req/h vs shared-IP 60 req/h)
+        # so prebuilt tools install in seconds rather than compiling.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: just setup
 
       - name: bench-scale (50k-note release-mode gate)
