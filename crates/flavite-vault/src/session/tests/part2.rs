@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn host_clock_pump_autosaves_an_idle_dirty_revision() {
     let (mut session, fs, _temp) = test_session();
-    let path = PathBuf::from("/test/vault/note.md");
+    let path = session.identity.root.join("note.md");
     session.autosave_idle_interval = Duration::from_millis(5);
     let (buffer_id, revision) = match open_to_terminal(&session, path.clone()) {
         SessionResult::Success(CommandResult::NoteOpened {
@@ -86,8 +86,8 @@ fn edit_append(session: &Session, buffer_id: BufferId, revision: Revision, suffi
 #[test]
 fn renamed_open_note_remains_savable() {
     let (session, fs, _temp) = test_session();
-    let from = PathBuf::from("/test/vault/note.md");
-    let to = PathBuf::from("/test/vault/renamed.md");
+    let from = session.identity.root.join("note.md");
+    let to = session.identity.root.join("renamed.md");
     let (buffer_id, revision) = match open_to_terminal(&session, from.clone()) {
         SessionResult::Success(CommandResult::NoteOpened {
             buffer_id,
@@ -130,9 +130,9 @@ fn renamed_open_note_remains_savable() {
 #[test]
 fn open_inbound_buffer_is_patched_as_one_journal_undo_and_cancelled_durably() {
     let (session, fs, _temp) = test_session();
-    let source = PathBuf::from("/test/vault/links.md");
-    let from = PathBuf::from("/test/vault/note.md");
-    let to = PathBuf::from("/test/vault/renamed.md");
+    let source = session.identity.root.join("links.md");
+    let from = session.identity.root.join("note.md");
+    let to = session.identity.root.join("renamed.md");
     fs.write_new(&source, b"See [[note]] / [[note]] / [[other]]")
         .unwrap();
     let scan = session
@@ -215,8 +215,8 @@ fn open_inbound_buffer_is_patched_as_one_journal_undo_and_cancelled_durably() {
 #[test]
 fn journal_memo_is_scoped_per_buffer() {
     let (session, fs, _temp) = test_session();
-    let path_a = PathBuf::from("/test/vault/links-a.md");
-    let path_b = PathBuf::from("/test/vault/links-b.md");
+    let path_a = session.identity.root.join("links-a.md");
+    let path_b = session.identity.root.join("links-b.md");
     fs.write_new(&path_a, b"See [[note]] and [[other]].")
         .unwrap();
     fs.write_new(&path_b, b"Ref [[note]] here.").unwrap();
@@ -336,7 +336,7 @@ fn journal_memo_is_scoped_per_buffer() {
 #[test]
 fn journaled_patch_replay_is_memoized_then_safe_after_eviction() {
     let (session, fs, _temp) = test_session();
-    let path = PathBuf::from("/test/vault/links.md");
+    let path = session.identity.root.join("links.md");
     fs.write_new(&path, b"See [[note]] and [[other]].").unwrap();
     let scan = session
         .actor
@@ -488,7 +488,7 @@ fn memo_is_bounded_under_sustained_load() {
 #[test]
 fn close_note_clears_the_buffer_memo() {
     let (session, _fs, _temp) = test_session();
-    let path = PathBuf::from("/test/vault/note.md");
+    let path = session.identity.root.join("note.md");
     let buffer_id = match open_to_terminal(&session, path.clone()) {
         SessionResult::Success(CommandResult::NoteOpened { buffer_id, .. }) => buffer_id,
         other => panic!("expected buffer to open: {other:?}"),
@@ -550,8 +550,8 @@ fn cancelled_entries_are_scoped_to_their_buffer() {
 #[test]
 fn alias_strategy_updates_open_buffer_and_appends_frontmatter() {
     let (session, fs, _temp) = test_session();
-    let from = PathBuf::from("/test/vault/note.md");
-    let to = PathBuf::from("/test/vault/renamed.md");
+    let from = session.identity.root.join("note.md");
+    let to = session.identity.root.join("renamed.md");
     let (buffer_id, _) = match open_to_terminal(&session, from.clone()) {
         SessionResult::Success(CommandResult::NoteOpened {
             buffer_id,
@@ -580,9 +580,9 @@ fn alias_strategy_updates_open_buffer_and_appends_frontmatter() {
 #[test]
 fn none_strategy_keeps_links_and_emits_counted_notice() {
     let (session, fs, _temp) = test_session();
-    let source = PathBuf::from("/test/vault/links.md");
-    let from = PathBuf::from("/test/vault/note.md");
-    let to = PathBuf::from("/test/vault/renamed.md");
+    let source = session.identity.root.join("links.md");
+    let from = session.identity.root.join("note.md");
+    let to = session.identity.root.join("renamed.md");
     fs.write_new(&source, b"See [[note]]").unwrap();
     let reconcile = session
         .actor
@@ -610,7 +610,7 @@ fn none_strategy_keeps_links_and_emits_counted_notice() {
 #[test]
 fn skipped_rename_patch_increments_persisted_counter() {
     let (session, fs, temp) = test_session();
-    let source = PathBuf::from("/test/vault/links.md");
+    let source = session.identity.root.join("links.md");
     fs.write_new(&source, b"See [[note]]").unwrap();
     session
         .actor
@@ -650,8 +650,8 @@ fn skipped_rename_patch_increments_persisted_counter() {
         SessionResult::Success(CommandResult::EditsApplied { .. })
     ));
     let rename = session.execute(SessionCommand::RenameNote {
-        from: PathBuf::from("/test/vault/note.md"),
-        to: PathBuf::from("/test/vault/renamed.md"),
+        from: session.identity.root.join("note.md"),
+        to: session.identity.root.join("renamed.md"),
         strategy: Some(RenameStrategy::Rewrite),
     });
     let result = match rename {
@@ -674,9 +674,9 @@ fn skipped_rename_patch_increments_persisted_counter() {
 #[test]
 fn attachment_rename_rewrites_open_embed_buffer_through_journal() {
     let (session, fs, _temp) = test_session();
-    let old = PathBuf::from("/test/vault/image.png");
-    let new = PathBuf::from("/test/vault/renamed-image.png");
-    let source = PathBuf::from("/test/vault/embeds.md");
+    let old = session.identity.root.join("image.png");
+    let new = session.identity.root.join("renamed-image.png");
+    let source = session.identity.root.join("embeds.md");
     fs.write_new(&old, b"image bytes").unwrap();
     fs.write_new(&source, b"![[image.png]] and ![[other.png]]")
         .unwrap();
@@ -721,8 +721,8 @@ fn attachment_rename_rewrites_open_embed_buffer_through_journal() {
 #[test]
 fn renamed_open_note_autosaves_after_idle_tick() {
     let (mut session, fs, _temp) = test_session();
-    let from = PathBuf::from("/test/vault/note.md");
-    let to = PathBuf::from("/test/vault/autosaved.md");
+    let from = session.identity.root.join("note.md");
+    let to = session.identity.root.join("autosaved.md");
     session.autosave_idle_interval = Duration::from_millis(5);
     let (buffer_id, revision) = match open_to_terminal(&session, from.clone()) {
         SessionResult::Success(CommandResult::NoteOpened {
@@ -751,7 +751,7 @@ fn renamed_open_note_autosaves_after_idle_tick() {
 #[test]
 fn t2_reconcile_rekeys_open_buffer_and_emits_suggestion() {
     let fs = MemFs::new();
-    let root = PathBuf::from("/test/vault");
+    let root = PathBuf::from(format!("/test/vault-rekey-{}", uuid::Uuid::new_v4()));
     fs.create_dir_all(&root).unwrap();
     let old_path = root.join("old-name.md");
     let new_path = root.join("new-name.md");
@@ -816,7 +816,7 @@ fn t2_reconcile_rekeys_open_buffer_and_emits_suggestion() {
 fn autosave_failure_is_counted() {
     let (mut session, fs, _temp) = test_session();
     session.autosave_idle_interval = Duration::ZERO;
-    let path = PathBuf::from("/test/vault/note.md");
+    let path = session.identity.root.join("note.md");
     let (buffer_id, revision) = match open_to_terminal(&session, path.clone()) {
         SessionResult::Success(CommandResult::NoteOpened {
             buffer_id,
@@ -825,7 +825,7 @@ fn autosave_failure_is_counted() {
         other => panic!("expected open, got {other:?}"),
     };
     edit_append(&session, buffer_id, revision, "!");
-    let external = PathBuf::from("/test/vault/.external-save.md");
+    let external = session.identity.root.join(".external-save.md");
     fs.write_new(&external, b"external bytes").unwrap();
     fs.rename_replace(&external, &path).unwrap();
 
@@ -847,8 +847,8 @@ fn autosave_failure_is_counted() {
 #[test]
 fn rename_onto_open_destination_is_refused_preflight() {
     let (session, _fs, _temp) = test_session();
-    let from = PathBuf::from("/test/vault/note.md");
-    let to = PathBuf::from("/test/vault/destination.md");
+    let from = session.identity.root.join("note.md");
+    let to = session.identity.root.join("destination.md");
     assert!(matches!(
         open_to_terminal(&session, to.clone()),
         SessionResult::Success(CommandResult::NoteOpened { .. })
@@ -868,9 +868,9 @@ fn rename_onto_open_destination_is_refused_preflight() {
 #[test]
 fn session_rejects_invalid_lifecycle_operations_and_reports_unavailable_recovery() {
     let (mut session, _fs, _temp) = test_session();
-    let path = PathBuf::from("/test/vault/note.md");
-    let missing = PathBuf::from("/test/vault/missing.md");
-    let never_opened = PathBuf::from("/test/vault/never-opened.md");
+    let path = session.identity.root.join("note.md");
+    let missing = session.identity.root.join("missing.md");
+    let never_opened = session.identity.root.join("never-opened.md");
 
     assert!(matches!(
         open_to_terminal(&session, missing.clone()),

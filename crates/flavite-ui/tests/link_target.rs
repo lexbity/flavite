@@ -20,7 +20,7 @@ use support::{SeedNote, ui_fixture};
 fn fixture() -> (App, std::sync::Arc<MemFs>, tempfile::TempDir) {
     let UiFixture { app, fs, cache } = ui_fixture(
         371,
-        "/test/link-target",
+        &support::unique_root("link-target").to_string_lossy(),
         &[
             SeedNote {
                 components: &["source.md"],

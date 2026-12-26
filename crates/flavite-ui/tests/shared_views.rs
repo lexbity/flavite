@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 fn fixture() -> (App, MemFs, tempfile::TempDir) {
     let fs = MemFs::new();
-    let root = std::path::PathBuf::from("/test/shared-views");
+    let root =
+        std::env::temp_dir().join(format!("flavite-ui-shared-views-{}", uuid::Uuid::new_v4()));
     fs.create_dir_all(&root).unwrap();
     fs.write_new(&root.join("note.md"), b"alpha\nbeta\n")
         .unwrap();
@@ -233,8 +234,8 @@ fn split_views_share_revision_text_and_history_but_keep_independent_carets() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(app.pending_operations(), 0, "save completion is correlated");
-    let path = std::path::Path::new("/test/shared-views/note.md");
-    let bytes = fs.read_if_exists(path).unwrap().unwrap();
+    let path = app.root().join("note.md");
+    let bytes = fs.read_if_exists(&path).unwrap().unwrap();
     assert_eq!(bytes, b"alpha\nbeta\n");
     assert_eq!(
         app.workspace.tab(&first).unwrap().interaction().selections,

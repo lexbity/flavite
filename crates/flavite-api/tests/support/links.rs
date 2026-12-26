@@ -116,7 +116,14 @@ fn fixture_inner(
     configure: impl FnOnce(&flavite_vault::session::Session),
 ) -> Fixture {
     let fs = std::sync::Arc::new(MemFs::new());
-    let root = PathBuf::from("/test/semantic-links");
+    // Private recovery backing uses the real OS filesystem
+    // (`identity::vault_private_backing_dir`), so a fixed root lets parallel
+    // test binaries collide through leftover recovery journals.
+    let root = PathBuf::from(format!(
+        "{}/flavite-test-semantic-links-{}",
+        std::env::temp_dir().display(),
+        uuid::Uuid::new_v4()
+    ));
     fs.create_dir_all(&root).expect("vault root");
     for (name, body) in notes {
         if let Some(parent) = Path::new(name).parent()
@@ -152,6 +159,9 @@ fn fixture_inner(
         .expect("actor")
         .start()
         .expect("start");
+    actor
+        .wait_until_ready(std::time::Duration::from_secs(30))
+        .expect("initial scan ready");
     let session = Session::new_with_data_dir(
         identity.clone(),
         actor,
@@ -197,18 +207,41 @@ pub fn reconcile(flavite: &Flavite) {
         serde_json::json!({ "scope": "full", "mode": "fast" }),
         Origin::Gui,
     ));
-    if let ExecutionResult::Pending { request_id } = result {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            flavite.pump();
-            let done = flavite.wait_for_operation(request_id);
-            if !matches!(done, ExecutionResult::Pending { .. }) {
-                assert!(done.is_success(), "reconcile: {done:?}");
-                return;
-            }
-            assert!(Instant::now() < deadline, "reconcile never finished");
-            std::thread::sleep(Duration::from_millis(5));
+    let mut request_id = match result {
+        ExecutionResult::Pending { request_id } => request_id,
+        done => {
+            assert!(done.is_success(), "reconcile: {done:?}");
+            return;
         }
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        flavite.pump();
+        let done = flavite.wait_for_operation(request_id);
+        if !matches!(done, ExecutionResult::Pending { .. }) {
+            match done {
+                ExecutionResult::Superseded { by_request, .. } => {
+                    // Follow the superseding operation: the fixture must not
+                    // return until the latest reconcile has actually settled.
+                    request_id = by_request;
+                    assert!(Instant::now() < deadline, "reconcile never finished");
+                    continue;
+                }
+                done => {
+                    // A superseding operation can already have been drained
+                    // by the time we follow its id; that reports Unavailable.
+                    let already_drained = matches!(
+                        &done,
+                        ExecutionResult::Rejected(rejected)
+                            if matches!(rejected.reason, flavite_api::RejectionReason::Unavailable)
+                    );
+                    assert!(done.is_success() || already_drained, "reconcile: {done:?}");
+                    return;
+                }
+            }
+        }
+        assert!(Instant::now() < deadline, "reconcile never finished");
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

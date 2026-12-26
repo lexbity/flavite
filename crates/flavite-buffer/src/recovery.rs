@@ -1606,8 +1606,14 @@ fn staged_recovery_matches_eager_byte_for_byte() {
     ];
     for text in fixtures {
         let buffer = Buffer::from_snapshot(TextSnapshot::new(text).unwrap());
-        let eager = RecoveryFile::from_buffer(&buffer, 3, false);
-        let staged = RecoveryFile::from_staged(StagedRecovery::from_buffer(&buffer), 3, false);
+        let mut eager = RecoveryFile::from_buffer(&buffer, 3, false);
+        let mut staged = RecoveryFile::from_staged(StagedRecovery::from_buffer(&buffer), 3, false);
+        // Header timestamps come from the wall clock and can tick across a
+        // second boundary between the two captures (especially on the 768 KiB
+        // fixture). Normalize just that field: every other header/body byte
+        // must still be identical.
+        eager.header.timestamp = 0;
+        staged.header.timestamp = 0;
         assert_eq!(
             eager.to_bytes(),
             staged.to_bytes(),

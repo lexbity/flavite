@@ -15,9 +15,16 @@ use flavite_workspace::{LayoutAction, NoteLocator, TabId};
 use std::time::{Duration, Instant};
 
 fn fixture(seed: u64) -> (support::UiFixture, TabId) {
+    // Private recovery backing uses the real OS filesystem; fixed roots leak
+    // recovery journals between gate phases and repeated runs.
+    let root = format!(
+        "{}/flavite-ui-failures-{seed}-{}",
+        std::env::temp_dir().display(),
+        uuid::Uuid::new_v4()
+    );
     let mut f = support::ui_fixture(
         seed,
-        &format!("/failures-{seed}"),
+        &root,
         &[support::SeedNote {
             components: &["fail.md"],
             body: "one café\ntwo\nthree\n",

@@ -130,8 +130,8 @@ struct Fixture {
 }
 
 fn fixture() -> (Fixture, std::sync::Arc<SlowFs>) {
-    let fs = std::sync::Arc::new(SlowFs::new(PathBuf::from("/test/flights/b.md")));
-    let root = PathBuf::from("/test/flights");
+    let root = PathBuf::from(format!("/test/flights-{}", uuid::Uuid::new_v4()));
+    let fs = std::sync::Arc::new(SlowFs::new(root.join("b.md")));
     fs.create_dir_all(&root).expect("vault root");
     fs.write_new(&root.join("a.md"), b"note a").expect("note a");
     fs.write_new(&root.join("b.md"), b"note b").expect("note b");

@@ -25,7 +25,10 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let fs = MemFs::new();
-    let root = std::path::PathBuf::from("/test/workspace-layout");
+    let root = std::env::temp_dir().join(format!(
+        "flavite-ui-workspace-layout-{}",
+        uuid::Uuid::new_v4()
+    ));
     fs.create_dir_all(&root).unwrap();
     fs.write_new(&root.join("alpha.md"), b"# Alpha\n\nalpha body\n")
         .unwrap();

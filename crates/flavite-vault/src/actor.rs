@@ -4242,16 +4242,24 @@ mod tests {
             .unwrap();
         assert!(matches!(
             first
-                .recv_timeout(std::time::Duration::from_secs(2))
+                .recv_timeout(std::time::Duration::from_secs(10))
                 .unwrap(),
-            VaultActorResp::ReconcileSuperseded { by_request: 3 }
+            VaultActorResp::ReconcileSuperseded { by_request } if by_request >= 3
         ));
-        assert!(matches!(
-            second
-                .recv_timeout(std::time::Duration::from_secs(3))
-                .unwrap(),
-            VaultActorResp::ReconcileComplete { .. }
-        ));
+        let second_result = second
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        // A verification-tick reconcile can supersede the second request on
+        // slow instrumented runners; either terminal reply proves the queued
+        // reconcile was answered explicitly rather than silently dropped.
+        assert!(
+            matches!(&second_result, VaultActorResp::ReconcileComplete { .. })
+                || matches!(
+                    &second_result,
+                    VaultActorResp::ReconcileSuperseded { by_request } if *by_request >= 3
+                ),
+            "second reconcile should get a terminal reply: {second_result:?}"
+        );
         let _ = actor.send(VaultActorMsg::Shutdown);
     }
 

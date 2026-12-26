@@ -17,7 +17,7 @@ use std::time::Duration;
 
 fn harness() -> (Session, MemFs, PathBuf) {
     let fs = MemFs::new();
-    let root = PathBuf::from("/test/leases");
+    let root = PathBuf::from(format!("/test/leases-{}", uuid::Uuid::new_v4()));
     fs.create_dir_all(&root).unwrap();
     let db_dir = tempfile::tempdir().unwrap();
     let db = db_dir.path().join("index.sqlite3");

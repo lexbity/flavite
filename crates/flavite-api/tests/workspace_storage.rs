@@ -120,7 +120,7 @@ impl Fs for FaultyFs {
 fn vault_store_on_faulty(op: &'static str, fail_at: usize) -> VaultUserStateStore {
     VaultUserStateStore::new(
         Box::new(FaultyFs::new(op, fail_at)),
-        &PathBuf::from("/test/vault"),
+        &PathBuf::from(format!("/test/vault-{}", uuid::Uuid::new_v4())),
     )
 }
 
@@ -129,7 +129,7 @@ fn vault_plain_store() -> (VaultUserStateStore, MemFs) {
     (
         VaultUserStateStore::new(
             Box::new(SharedFs(fs.clone())),
-            &PathBuf::from("/test/vault"),
+            &PathBuf::from(format!("/test/vault-{}", uuid::Uuid::new_v4())),
         ),
         fs,
     )
@@ -447,7 +447,7 @@ fn protected_paths_are_refused_and_notes_never_touched() {
         }
     }
     let fs = MemFs::new();
-    let vault_root = PathBuf::from("/test/vault");
+    let vault_root = PathBuf::from(format!("/test/vault-{}", uuid::Uuid::new_v4()));
     fs.create_dir_all(&vault_root).expect("root");
     let flavite_dir = vault_root.join(".flavite");
     fs.create_dir_all(&flavite_dir).expect("flavite dir");

@@ -59,7 +59,7 @@ fn make_session() -> (
     std::path::PathBuf,
 ) {
     let fs = MemFs::new();
-    let root = std::path::PathBuf::from("/test/s7");
+    let root = std::path::PathBuf::from(format!("/test/s7-{}", uuid::Uuid::new_v4()));
     fs.create_dir_all(&root).unwrap();
     let small = root.join("small.md");
     let huge = root.join("huge.txt");

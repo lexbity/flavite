@@ -22,7 +22,7 @@ const BODY: &str = "TODO one\nTODO two\nplain text\n";
 fn fixture(seed: u64) -> (support::UiFixture, TabId) {
     let mut f = support::ui_fixture(
         seed,
-        &format!("/test/selection-search-{seed}"),
+        &support::unique_root("selection-search").to_string_lossy(),
         &[support::SeedNote {
             components: &["note.md"],
             body: BODY,

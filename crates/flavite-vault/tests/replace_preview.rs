@@ -38,7 +38,7 @@ struct Harness {
 
 fn harness() -> Harness {
     let fs = MemFs::new();
-    let root = PathBuf::from("/test/vault");
+    let root = PathBuf::from(format!("/test/vault-{}", uuid::Uuid::new_v4()));
     fs.create_dir_all(&root).expect("vault root");
     let db_dir = tempfile::tempdir().expect("index dir");
     let db = db_dir.path().join("index.sqlite3");

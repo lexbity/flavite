@@ -156,7 +156,7 @@ fn fixture() -> Fixture {
     use flavite_index::IndexActor;
     use flavite_vault::{ChannelSet, VaultActorBuilder, VaultConfig};
     let fs = MemFs::new();
-    let root = std::path::PathBuf::from("/test/f6");
+    let root = std::path::PathBuf::from(format!("/test/f6-{}", uuid::Uuid::new_v4()));
     fs.create_dir_all(&root).unwrap();
     let names = [
         "n1.md", "n2.md", "n3.md", "n4.md", // 4 × 1 MiB

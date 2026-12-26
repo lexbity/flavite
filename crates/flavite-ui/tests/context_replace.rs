@@ -42,6 +42,8 @@ fn install_helper_silently() {
     let output = Command::new(env!("CARGO"))
         .args([
             "build",
+            "--offline",
+            "--locked",
             "-p",
             "flavite-text-search-worker",
             "--bin",
@@ -97,9 +99,17 @@ fn helper_guard() -> HelperGuard {
 }
 
 fn fixture(seed: u64) -> (support::UiFixture, TabId) {
+    // Private recovery backing uses the real OS filesystem, so a fixed root
+    // leaks recovery journals between the llvm-cov and network-denied phases
+    // of the same CI job (and across repeated local runs).
+    let root = format!(
+        "{}/flavite-ui-context-replace-{seed}-{}",
+        std::env::temp_dir().display(),
+        uuid::Uuid::new_v4()
+    );
     let mut f = support::ui_fixture(
         seed,
-        &format!("/test/context-replace-{seed}"),
+        &root,
         &[support::SeedNote {
             components: &["note.md"],
             body: BODY,

@@ -611,7 +611,7 @@ fn pair_activates_while_newer_frame_pending_and_insert_refuses() {
 fn unresolved_activation_offers_create_or_locate_and_never_creates() {
     let (mut app, fs, _cache) =
         graph_fixture::fixture_with(&[("a.md", "# A\n\nsee [[ghost]] here.\n")]);
-    let root = std::path::PathBuf::from("/test/context-routing");
+    let root = app.root().clone();
     let _ = app.update(Message::RunCoreCommand("vault.reconcile"));
     wait_for(&mut app, "vault.reconcile", |app| {
         app.pending_operations() == 0

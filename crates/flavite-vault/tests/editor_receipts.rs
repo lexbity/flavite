@@ -11,7 +11,7 @@ fn fixture() -> (Session, u64) {
     use flavite_index::{GenerationSignal, IndexActor};
     use flavite_vault::{ChannelSet, VaultActorBuilder, VaultConfig};
     let fs = MemFs::new();
-    let root = std::path::PathBuf::from("/test/tickets");
+    let root = std::path::PathBuf::from(format!("/test/tickets-{}", uuid::Uuid::new_v4()));
     fs.create_dir_all(&root).unwrap();
     fs.write_new(&root.join("note.md"), b"abc\ndef\n").unwrap();
     let cache = tempfile::tempdir().unwrap();

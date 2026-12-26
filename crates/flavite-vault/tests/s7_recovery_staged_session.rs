@@ -51,11 +51,14 @@ fn open_note(session: &Session, path: &std::path::Path) -> u64 {
     }
 }
 
-fn make_session(path: &std::path::Path) -> Session {
+fn make_session() -> (Session, std::path::PathBuf) {
     let fs = MemFs::new();
-    let root = std::path::PathBuf::from("/test/s7r");
+    // Private recovery backing uses the real OS filesystem; a unique root
+    // keeps repeated runs and CI phases from sharing recovery journals.
+    let root = std::path::PathBuf::from(format!("/test/s7r-{}", uuid::Uuid::new_v4()));
     fs.create_dir_all(&root).unwrap();
-    fs.write_new(path, b"original draft\n").unwrap();
+    let path = root.join("note.md");
+    fs.write_new(&path, b"original draft\n").unwrap();
     let db_dir = tempfile::tempdir().unwrap();
     let db = db_dir.path().join("s7r.sqlite3");
     drop(flavite_index::open_or_init(&db).unwrap());
@@ -71,14 +74,17 @@ fn make_session(path: &std::path::Path) -> Session {
         .start()
         .unwrap();
     let channels = ChannelSet::new();
-    Session::new_with_data_dir(
-        identity,
-        actor,
-        BufferManager::new(),
-        channels.pulse,
-        channels.notice,
-        VaultConfig::default(),
-        Some(data_dir.path().to_path_buf()),
+    (
+        Session::new_with_data_dir(
+            identity,
+            actor,
+            BufferManager::new(),
+            channels.pulse,
+            channels.notice,
+            VaultConfig::default(),
+            Some(data_dir.path().to_path_buf()),
+        ),
+        path,
     )
 }
 
@@ -123,8 +129,7 @@ fn current_text(session: &Session, buffer: u64) -> String {
 
 #[test]
 fn staged_recovery_session_round_trip_and_torn_write_rejection() {
-    let path = std::path::PathBuf::from("/test/s7r/note.md");
-    let session = make_session(&path);
+    let (session, path) = make_session();
     let buffer = open_note(&session, &path);
 
     // Edit → dirty: the draft we must be able to restore.

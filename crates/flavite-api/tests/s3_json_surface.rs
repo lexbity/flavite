@@ -23,7 +23,7 @@ fn fixture() -> (
     tempfile::TempDir,
 ) {
     let fs = flavite_fs::MemFs::new();
-    let root = PathBuf::from("/test/s3json");
+    let root = PathBuf::from(format!("/test/s3json-{}", uuid::Uuid::new_v4()));
     fs.create_dir_all(&root).expect("vault root");
     fs.write_new(&root.join("note.md"), b"hello\nworld\n")
         .expect("note");

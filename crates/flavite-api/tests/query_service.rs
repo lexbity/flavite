@@ -26,11 +26,11 @@ use support::{GateFs, SharedGateFs};
 /// workers stay busy while the test submits.
 fn fixture() -> (Flavite, PathBuf, std::sync::Arc<GateFs>, tempfile::TempDir) {
     let mem = std::sync::Arc::new(flavite_fs::MemFs::new());
+    let root = PathBuf::from(format!("/test/queries-{}", uuid::Uuid::new_v4()));
     let fs = std::sync::Arc::new(GateFs::around(
         std::sync::Arc::clone(&mem),
-        PathBuf::from("/test/queries/linked.md"),
+        root.join("linked.md"),
     ));
-    let root = PathBuf::from("/test/queries");
     fs.create_dir_all(&root).expect("vault root");
     fs.write_new(&root.join("linked.md"), b"See [[target]].\n")
         .expect("note");

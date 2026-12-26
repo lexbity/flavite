@@ -10,10 +10,7 @@ use flavite_ui::{
     },
 };
 use flavite_workspace::{LayoutAction, TabId};
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 fn wait(app: &mut App, ready: impl Fn(&App) -> bool) {
     // 30s: the fixture catalog wait depends on the vault actor's initial
@@ -35,7 +32,7 @@ fn wait(app: &mut App, ready: impl Fn(&App) -> bool) {
 fn fixture(seed: u64) -> support::UiFixture {
     let mut fixture = support::ui_fixture(
         seed,
-        "/test/vault-search",
+        &support::unique_root("vault-search").to_string_lossy(),
         &[
             support::SeedNote {
                 components: &["dir", "a.md"],
@@ -180,7 +177,7 @@ fn sealed_readable_changes_and_note_selection_apply_only_the_scoped_choice() {
     assert!(diff.before.contains('α'));
     assert!(diff.after.contains('Ω'));
     assert_eq!(
-        f.fs.read_if_exists(Path::new("/test/vault-search/dir/a.md"))
+        f.fs.read_if_exists(&f.app.root().join("dir/a.md"))
             .unwrap()
             .unwrap(),
         "heading\nx α\n".as_bytes()
@@ -213,19 +210,19 @@ fn sealed_readable_changes_and_note_selection_apply_only_the_scoped_choice() {
             .is_some_and(|job| job.saved == 1)
     });
     assert_eq!(
-        f.fs.read_if_exists(Path::new("/test/vault-search/dir/a.md"))
+        f.fs.read_if_exists(&f.app.root().join("dir/a.md"))
             .unwrap()
             .unwrap(),
         "heading\nx Ω\n".as_bytes()
     );
     assert_eq!(
-        f.fs.read_if_exists(Path::new("/test/vault-search/dir/c.md"))
+        f.fs.read_if_exists(&f.app.root().join("dir/c.md"))
             .unwrap()
             .unwrap(),
         "another α\n".as_bytes()
     );
     assert_eq!(
-        f.fs.read_if_exists(Path::new("/test/vault-search/dir-other/b.md"))
+        f.fs.read_if_exists(&f.app.root().join("dir-other/b.md"))
             .unwrap()
             .unwrap(),
         "outside α\n".as_bytes()
@@ -294,7 +291,7 @@ fn stale_apply_controls_cannot_apply_a_newer_sealed_preview() {
     );
     assert!(f.app.replace.view_state(tab).job.is_none());
     assert_eq!(
-        f.fs.read_if_exists(Path::new("/test/vault-search/dir/a.md"))
+        f.fs.read_if_exists(&f.app.root().join("dir/a.md"))
             .unwrap()
             .unwrap(),
         "heading\nx α\n".as_bytes()

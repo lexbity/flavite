@@ -35,7 +35,10 @@ fn editor_latency_probe() {
             .repeat(size / 71 + 1);
         let text = &text[..size.min(text.len())];
         let fs = MemFs::new();
-        let root = std::path::PathBuf::from("/test/investigation-perf");
+        let root = std::env::temp_dir().join(format!(
+            "flavite-ui-investigation-perf-{}",
+            uuid::Uuid::new_v4()
+        ));
         fs.create_dir_all(&root).unwrap();
         fs.write_new(&root.join("note.md"), text.as_bytes())
             .unwrap();
@@ -53,6 +56,9 @@ fn editor_latency_probe() {
             .unwrap()
             .start()
             .unwrap();
+        actor
+            .wait_until_ready(std::time::Duration::from_secs(30))
+            .expect("initial scan ready");
         let session = Session::new(
             identity.clone(),
             actor,

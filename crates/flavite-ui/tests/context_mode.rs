@@ -16,9 +16,19 @@ use flavite_workspace::{LayoutAction, NoteLocator, TabId};
 use std::time::{Duration, Instant};
 
 fn fixture(seed: u64) -> (support::UiFixture, TabId) {
+    // Private recovery backing uses the real OS filesystem
+    // (`identity::vault_private_backing_dir`), even though the vault itself
+    // lives in MemFs. A fixed root would make tests sharing a seed intersect
+    // through leftover recovery files (order-dependent CI flakes), so give
+    // every fixture invocation its own root.
+    let root = format!(
+        "{}/flavite-ui-context-{seed}-{}",
+        std::env::temp_dir().display(),
+        uuid::Uuid::new_v4()
+    );
     let mut f = support::ui_fixture(
         seed,
-        &format!("/test/context-{seed}"),
+        &root,
         &[support::SeedNote {
             components: &["note.md"],
             body: "one café\nsecond line\n",

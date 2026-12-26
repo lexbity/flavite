@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 fn test_session() -> (Session, MemFs, tempfile::TempDir) {
     let fs = MemFs::new();
-    let root = PathBuf::from("/test/vault");
+    // Private recovery backing uses the real OS filesystem; a unique root
+    // keeps concurrent tests and CI phases from sharing recovery journals.
+    let root = PathBuf::from(format!("/test/vault-{}", uuid::Uuid::new_v4()));
     fs.create_dir_all(&root).unwrap();
     fs.write_new(&root.join("note.md"), b"hello").unwrap();
     let temp = tempfile::tempdir().unwrap();
@@ -61,7 +63,7 @@ fn save_to_terminal(session: &Session, path: PathBuf) -> SessionResult {
 fn test_session_builder() {
     let identity = VaultIdentity::new(
         uuid::Uuid::now_v7(),
-        PathBuf::from("/test/vault"),
+        PathBuf::from(format!("/test/vault-builder-{}", uuid::Uuid::new_v4())),
         vec![1, 2, 3, 4],
     );
     let fs = MemFs::new();
@@ -200,7 +202,7 @@ fn panic_message_downcasts_through_the_chain() {
 #[test]
 fn execute_and_pump_wrappers_pass_results_through() {
     let (session, _fs, _temp) = test_session();
-    let path = PathBuf::from("/test/vault/note.md");
+    let path = session.identity.root.join("note.md");
 
     let result = session.execute(SessionCommand::SaveNote { path: path.clone() });
     assert!(
@@ -231,7 +233,7 @@ fn poisoned_mutex_does_not_wedge_execute_pump_or_drain() {
 
     // Every later turn touches the poisoned mutex through recovering
     // locks; none of this may panic.
-    let path = PathBuf::from("/test/vault/note.md");
+    let path = session.identity.root.join("note.md");
     let _ = session.execute(SessionCommand::SaveNote { path });
     session.pump();
     let _ = session.drain_events();
@@ -259,7 +261,7 @@ fn fabricate_inflight_save(
         SaveFlight {
             request: SaveRequest {
                 request_id,
-                path: PathBuf::from("/test/vault/note.md"),
+                path: session.identity.root.join("note.md"),
                 note_key: b"fabricated-key".to_vec(),
                 bytes: Vec::new(),
                 merge_base: Vec::new(),
@@ -300,7 +302,7 @@ fn wait_for_operation_returns_without_turn_and_terminates() {
                     // Cheap unrelated command: closing a never-opened
                     // path is a preflight error and mutates nothing.
                     session.execute(SessionCommand::CloseNote {
-                        path: PathBuf::from("/test/vault/not-open.md"),
+                        path: session.identity.root.join("not-open.md"),
                         retain_recovery: false,
                     });
                     completed += 1;
@@ -468,7 +470,7 @@ fn recorded_completions_are_lossless_and_fifo() {
 #[test]
 fn recorded_edits_and_history_restores_rearm_the_existing_autosave_lifecycle() {
     let (session, fs, _temp) = test_session();
-    let path = PathBuf::from("/test/vault/note.md");
+    let path = session.identity.root.join("note.md");
     let (buffer_id, revision) = match open_to_terminal(&session, path.clone()) {
         SessionResult::Success(CommandResult::NoteOpened {
             buffer_id,
@@ -570,7 +572,7 @@ fn recorded_edits_and_history_restores_rearm_the_existing_autosave_lifecycle() {
 #[test]
 fn reconcile_and_save_completions_keep_request_identity_and_revision() {
     let (session, fs, _temp) = test_session();
-    let path = PathBuf::from("/test/vault/note.md");
+    let path = session.identity.root.join("note.md");
     let (buffer_id, revision) = match open_to_terminal(&session, path.clone()) {
         SessionResult::Success(CommandResult::NoteOpened {
             buffer_id,
@@ -706,7 +708,7 @@ fn reconcile_and_save_completions_keep_request_identity_and_revision() {
 #[test]
 fn session_open_edit_undo_redo_and_close_tracks_buffer_state() {
     let (session, _fs, _temp) = test_session();
-    let path = PathBuf::from("/test/vault/note.md");
+    let path = session.identity.root.join("note.md");
     let opened = open_to_terminal(&session, path.clone());
     let (buffer_id, revision) = match opened {
         SessionResult::Success(CommandResult::NoteOpened {

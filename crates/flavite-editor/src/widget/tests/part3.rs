@@ -1,6 +1,50 @@
 use super::*;
 use proptest::prelude::*;
 
+/// Keep `tracing` callsite interest at `sometimes()` process-wide so scoped
+/// `with_default(Recording(...))` subscribers in the observability tests work
+/// under parallel execution.
+///
+/// `tracing` caches callsite interest on first registration. Without a global
+/// default subscriber, whichever parallel test first touches `render.scan` or
+/// `render.shaping` registers that callsite with `NoSubscriber` ⇒
+/// `Interest::never()`, permanently disabling it for the scoped recorder —
+/// CI saw alternating "missing render.scan" and "missing render.shaping"
+/// flakes. A no-op global default with `Interest::sometimes()` plus a rebuild
+/// of the cached interest lets `with_default` re-consult `enabled()` per test.
+fn install_permissive_tracing_default() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        struct Permissive;
+        impl tracing::subscriber::Subscriber for Permissive {
+            fn register_callsite(
+                &self,
+                _metadata: &'static tracing::Metadata<'static>,
+            ) -> tracing::subscriber::Interest {
+                tracing::subscriber::Interest::sometimes()
+            }
+            fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+                false
+            }
+            fn new_span(&self, _attrs: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {
+            }
+            fn event(&self, _event: &tracing::Event<'_>) {}
+            fn enter(&self, _span: &tracing::span::Id) {}
+            fn exit(&self, _span: &tracing::span::Id) {}
+            fn clone_span(&self, _span: &tracing::span::Id) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+        }
+        tracing::subscriber::set_global_default(Permissive)
+            .expect("no other test sets a global tracing default");
+        tracing::callsite::rebuild_interest_cache();
+    });
+}
+
 #[test]
 fn cosmic_text_layout_wraps_long_lines() {
     let shaped = shape_text("abcdefghij", 24.0, TypeMetrics::default());
@@ -56,6 +100,7 @@ fn keyed_views_restore_lower_sequences_without_inheriting_shared_buffer_carets()
 
 #[test]
 fn s1_observability_emits_render_spans_for_scan_and_shaping() {
+    install_permissive_tracing_default();
     // RFC-0008 S1-T1 (render half): the widget emits `render.scan` on
     // revision reconcile and `render.shaping` on shaping. `render.paint`
     // emits on the real render path (driven by the S3 headless-renderer
@@ -376,6 +421,7 @@ fn structure_spans_plain_mode_gates_huge_documents() {
 /// unaffected.
 #[test]
 fn s5_t5_structure_degradation_clears_spans_and_warns_once() {
+    install_permissive_tracing_default();
     struct Recording(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
     impl tracing::subscriber::Subscriber for Recording {
         fn register_callsite(

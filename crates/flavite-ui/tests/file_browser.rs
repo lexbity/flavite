@@ -29,7 +29,7 @@ fn run(app: &mut App, action: Browser) {
 fn fixture() -> support::UiFixture {
     support::ui_fixture(
         38210,
-        "/test/file-browser",
+        &support::unique_root("file-browser").to_string_lossy(),
         &[
             support::SeedNote {
                 components: &["alpha.md"],
@@ -46,9 +46,8 @@ fn fixture() -> support::UiFixture {
 #[test]
 fn real_empty_folders_nested_unicode_and_docking_keep_state() {
     let mut f = fixture();
-    f.fs.create_dir_all(Path::new("/test/file-browser/empty"))
-        .unwrap();
-    f.fs.write_new(Path::new("/test/file-browser/image.png"), b"png")
+    f.fs.create_dir_all(&f.app.root().join("empty")).unwrap();
+    f.fs.write_new(&f.app.root().join("image.png"), b"png")
         .unwrap();
     run(&mut f.app, Browser::Refresh);
     settle(&mut f.app, |app| {
@@ -104,11 +103,8 @@ fn real_empty_folders_nested_unicode_and_docking_keep_state() {
 fn directory_pages_reach_past_500_and_invalidate_on_external_change() {
     let mut f = fixture();
     for number in 0..603 {
-        f.fs.write_new(
-            &Path::new("/test/file-browser").join(format!("row-{number:04}.md")),
-            b"page",
-        )
-        .unwrap();
+        f.fs.write_new(&f.app.root().join(format!("row-{number:04}.md")), b"page")
+            .unwrap();
     }
     run(&mut f.app, Browser::Refresh);
     settle(&mut f.app, |app| {
@@ -139,7 +135,7 @@ fn directory_pages_reach_past_500_and_invalidate_on_external_change() {
             .get(Path::new(""))
             .is_some_and(|dir| dir.entries.len() == 200)
     });
-    f.fs.write_new(Path::new("/test/file-browser/new.md"), b"new")
+    f.fs.write_new(&f.app.root().join("new.md"), b"new")
         .unwrap();
     run(&mut f.app, Browser::More(PathBuf::new()));
     settle(&mut f.app, |app| {

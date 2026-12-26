@@ -116,6 +116,17 @@ pub fn ui_fixture(seed: u64, root: &str, notes: &[SeedNote]) -> UiFixture {
     ui_fixture_with_identity(seed, identity, notes)
 }
 
+/// OS-unique root for MemFs fixtures.
+///
+/// Private recovery backing (`identity::vault_private_backing_dir`) uses the
+/// real OS filesystem even for virtual MemFs vaults, so fixed roots leak
+/// recovery journals between tests sharing a root and between the llvm-cov
+/// and network-denied phases of `ci-extras-coverage`.
+#[must_use]
+pub fn unique_root(label: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("flavite-ui-{label}-{}", uuid::Uuid::new_v4()))
+}
+
 /// Build the fixture bound to a caller-chosen vault identity (restart
 /// tests need the SAME identity so persisted vault keys match).
 #[must_use]
@@ -182,6 +193,9 @@ pub fn vault_stack(
         .expect("actor")
         .start()
         .expect("start");
+    actor
+        .wait_until_ready(std::time::Duration::from_secs(30))
+        .expect("initial scan ready");
     let data_dir = cache.path().join("device");
     let session = Session::new_with_data_dir(
         identity.clone(),
@@ -237,6 +251,9 @@ pub fn reopen_facade(
         .expect("actor")
         .start()
         .expect("start");
+    actor
+        .wait_until_ready(std::time::Duration::from_secs(30))
+        .expect("initial scan ready");
     let session = Session::new(
         identity.clone(),
         actor,

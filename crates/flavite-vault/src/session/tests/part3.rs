@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn session_detects_external_save_conflict_and_supports_merge_reload_and_save_as() {
     let (session, fs, _temp) = test_session();
-    let path = PathBuf::from("/test/vault/note.md");
+    let path = session.identity.root.join("note.md");
     let buffer_id = match open_to_terminal(&session, path.clone()) {
         SessionResult::Success(CommandResult::NoteOpened { buffer_id, .. }) => buffer_id,
         other => panic!("expected opened note, got {other:?}"),
@@ -55,7 +55,7 @@ fn session_detects_external_save_conflict_and_supports_merge_reload_and_save_as(
         session.execute(SessionCommand::ResolveConflict {
             path: path.clone(),
             resolution: ConflictResolution::SaveAs {
-                new_path: PathBuf::from("/test/vault/copy.md"),
+                new_path: session.identity.root.join("copy.md"),
             },
         }),
         SessionResult::ActionRequired {
@@ -87,7 +87,7 @@ fn session_detects_external_save_conflict_and_supports_merge_reload_and_save_as(
 #[test]
 fn session_restores_then_discards_note_keyed_recovery() {
     let (mut session, _fs, temp) = test_session();
-    let path = PathBuf::from("/test/vault/note.md");
+    let path = session.identity.root.join("note.md");
     let buffer_id = match open_to_terminal(&session, path.clone()) {
         SessionResult::Success(CommandResult::NoteOpened { buffer_id, .. }) => buffer_id,
         other => panic!("expected opened note, got {other:?}"),
@@ -147,7 +147,7 @@ fn session_restores_then_discards_note_keyed_recovery() {
 #[test]
 fn session_handles_absent_notes_stale_edits_and_empty_undo_redo() {
     let (session, fs, _temp) = test_session();
-    let path = PathBuf::from("/test/vault/new.md");
+    let path = session.identity.root.join("new.md");
     let buffer_id = match open_to_terminal(&session, path.clone()) {
         SessionResult::Success(CommandResult::NoteOpened { buffer_id, .. }) => buffer_id,
         other => panic!("expected opened absent note, got {other:?}"),
@@ -225,7 +225,7 @@ fn session_handles_absent_notes_stale_edits_and_empty_undo_redo() {
     assert_eq!(fs.read_if_exists(&path).unwrap().unwrap(), b"");
     assert!(matches!(
         session.execute(SessionCommand::SaveNote {
-            path: PathBuf::from("/test/vault/closed.md")
+            path: session.identity.root.join("closed.md")
         }),
         SessionResult::Error { .. }
     ));
@@ -234,7 +234,7 @@ fn session_handles_absent_notes_stale_edits_and_empty_undo_redo() {
 #[test]
 fn conflict_resolution_handles_missing_buffers_deleted_files_and_keep_mine() {
     let (session, fs, _temp) = test_session();
-    let path = PathBuf::from("/test/vault/note.md");
+    let path = session.identity.root.join("note.md");
     assert!(matches!(
         session.execute(SessionCommand::ResolveConflict {
             path: path.clone(),
@@ -491,7 +491,7 @@ fn graph_buffer_watch_advertises_stamp_transitions() {
     let version = session.graph_stamp_version();
     assert_eq!(watch.recv_timeout(Duration::from_millis(20)), None);
 
-    let path = PathBuf::from("/test/vault/note.md");
+    let path = session.identity.root.join("note.md");
     let (buffer_id, revision) = match open_to_terminal(&session, path.clone()) {
         SessionResult::Success(CommandResult::NoteOpened {
             buffer_id,
@@ -639,7 +639,7 @@ fn assert_snapshot_hint_matches_model(session: &Session, buffer_id: BufferId, re
 #[test]
 fn shared_snapshot_last_edit_follows_transition_ops() {
     let (session, _fs, _temp) = test_session();
-    let path = PathBuf::from("/test/vault/note.md");
+    let path = session.identity.root.join("note.md");
     let (buffer_id, revision) = match open_to_terminal(&session, path.clone()) {
         SessionResult::Success(CommandResult::NoteOpened {
             buffer_id,
@@ -746,7 +746,7 @@ fn model_transition_hint(
 #[test]
 fn every_transition_publishes_the_model_root() {
     let (session, fs, _temp) = test_session();
-    let path = PathBuf::from("/test/vault/note.md");
+    let path = session.identity.root.join("note.md");
     let (buffer_id, revision) = match open_to_terminal(&session, path.clone()) {
         SessionResult::Success(CommandResult::NoteOpened {
             buffer_id,

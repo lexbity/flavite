@@ -165,7 +165,11 @@ fn seeded_missing_row_fails_the_enumeration() {
 
 #[test]
 fn captured_input_commands_are_executable_and_do_not_create_empty_palette_controls() {
-    let f = support::ui_fixture(7011, "/test/catalog-input", &[]);
+    let f = support::ui_fixture(
+        7011,
+        &support::unique_root("catalog-input").to_string_lossy(),
+        &[],
+    );
     let registry = f.app.flavite.as_ref().unwrap().command_registry();
     let palette = f.app.palette_snapshot();
     for id in [

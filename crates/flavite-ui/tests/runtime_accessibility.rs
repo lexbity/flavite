@@ -20,7 +20,7 @@ use iced_winit::program::Program;
 fn running_shell_program_publishes_the_workspace_and_routes_actions() {
     // Real temporary vault with one note.
     let fs = MemFs::new();
-    let root = std::path::PathBuf::from("/test/a11y-vault");
+    let root = std::env::temp_dir().join(format!("flavite-ui-a11y-vault-{}", uuid::Uuid::new_v4()));
     fs.create_dir_all(&root).unwrap();
     fs.write_new(&root.join("note.md"), b"# Native bridge note\n\nbody\n")
         .unwrap();

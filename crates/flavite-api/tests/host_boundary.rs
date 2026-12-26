@@ -37,8 +37,8 @@ struct Fixture {
 }
 
 fn fixture(notes: &[(&str, &str)]) -> Fixture {
-    let fs = std::sync::Arc::new(GateFs::new(PathBuf::from("/test/boundary/slow.md")));
-    let root = PathBuf::from("/test/boundary");
+    let root = PathBuf::from(format!("/test/boundary-{}", uuid::Uuid::new_v4()));
+    let fs = std::sync::Arc::new(GateFs::new(root.join("slow.md")));
     fs.create_dir_all(&root).expect("vault root");
     for (name, body) in notes {
         fs.write_new(&root.join(name), body.as_bytes())

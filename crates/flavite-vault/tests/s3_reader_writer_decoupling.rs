@@ -129,7 +129,7 @@ fn fixture() -> (Session, u64) {
     use flavite_index::IndexActor;
     use flavite_vault::{ChannelSet, VaultActorBuilder, VaultConfig};
     let fs = MemFs::new();
-    let root = std::path::PathBuf::from("/test/s3");
+    let root = std::path::PathBuf::from(format!("/test/s3-{}", uuid::Uuid::new_v4()));
     fs.create_dir_all(&root).unwrap();
     // A 1 MiB note: the materialization class the reader loop exercises.
     let body = "x".repeat(1024 * 1024);

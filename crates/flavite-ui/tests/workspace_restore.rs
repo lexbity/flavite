@@ -11,12 +11,10 @@ mod support;
 
 use support::{SeedNote, reconcile, vault_stack};
 
-use std::path::Path;
-
 fn fixture() -> (App, std::sync::Arc<MemFs>, tempfile::TempDir) {
     let identity = flavite_api::VaultIdentity::new(
         uuid::Uuid::now_v7(),
-        std::path::PathBuf::from("/test/workspace-restore"),
+        support::unique_root("workspace-restore"),
         vec![4, 4, 4],
     );
     let (flavite, fs, cache) = vault_stack(
@@ -127,7 +125,7 @@ fn restart_restores_groups_tabs_and_reports_missing_notes() {
     let restart_identity = app.flavite.as_ref().unwrap().vault_ref().uuid;
     let (mut restarted, _fs2, _cache2) = fixture_with_identity(flavite_api::VaultIdentity::new(
         restart_identity,
-        std::path::PathBuf::from("/test/workspace-restore"),
+        app.root().clone(),
         vec![4, 4, 4],
     ));
     let _ = restarted.update(Message::RunCoreCommand("vault.reconcile"));
@@ -147,11 +145,8 @@ fn restart_restores_groups_tabs_and_reports_missing_notes() {
         .unwrap()
         .expect("saved layout");
     let restart_identity = app.flavite.as_ref().unwrap().vault_ref().uuid;
-    let identity = flavite_api::VaultIdentity::new(
-        restart_identity,
-        std::path::PathBuf::from("/test/workspace-restore"),
-        vec![4, 4, 4],
-    );
+    let identity =
+        flavite_api::VaultIdentity::new(restart_identity, app.root().clone(), vec![4, 4, 4]);
     let (mut pre_attach, _fs2, _cache2) = vault_stack(
         45,
         identity,
@@ -223,7 +218,7 @@ fn out_of_order_receipts_never_corrupt_and_notes_stay_untouched() {
         "stale receipt refused: {refused:?}"
     );
     let note_before = fs
-        .read_if_exists(Path::new("/test/workspace-restore/alpha.md"))
+        .read_if_exists(&app.root().join("alpha.md"))
         .unwrap()
         .unwrap();
     assert_eq!(note_before, b"# Alpha\n\nalpha body\n", "notes untouched");

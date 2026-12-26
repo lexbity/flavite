@@ -33,7 +33,14 @@ fn served(flavite: &Flavite, deadline: Instant) -> Vec<flavite_api::QueryOutcome
         flavite.pump();
         let drained = flavite.query_service().drain();
         seen.extend(drained);
-        if !seen.is_empty() && flavite.query_service().in_flight() == 0 {
+        // `Updating` is a transient status, not a served result: keep pumping
+        // until a terminal outcome has landed (slow instrumented builds could
+        // otherwise return with only an `Updating` outcome for the token).
+        if seen
+            .iter()
+            .any(|outcome| !matches!(outcome.result, ContextQueryResult::Updating))
+            && flavite.query_service().in_flight() == 0
+        {
             return seen;
         }
         std::thread::sleep(Duration::from_millis(2));
@@ -66,6 +73,7 @@ fn ticketed_catalog_returns_rich_native_identity_metadata() {
             .query_service()
             .drain()
             .into_iter()
+            .rev()
             .find(|outcome| outcome.token == token)
         {
             break outcome.result;
@@ -121,6 +129,7 @@ fn link_verdict_ticket_uses_exact_buffer_revision_and_canonical_resolver() {
             .query_service()
             .drain()
             .into_iter()
+            .rev()
             .find(|outcome| outcome.token == token)
         {
             break outcome.result;
@@ -268,6 +277,7 @@ fn incomplete_catalog_is_refused_instead_of_publishing_a_prefix() {
         let outcomes = served(&f.flavite, Instant::now() + Duration::from_secs(10));
         let outcome = outcomes
             .iter()
+            .rev()
             .find(|outcome| outcome.token == token)
             .unwrap();
         assert!(
@@ -302,6 +312,7 @@ body"
     let outcomes = served(&f.flavite, Instant::now() + Duration::from_secs(30));
     let outcome = outcomes
         .iter()
+        .rev()
         .find(|outcome| outcome.token == token)
         .unwrap();
     let ContextQueryResult::Catalog {
@@ -374,7 +385,7 @@ fn unsupported_native_path_never_becomes_a_lossy_catalog_target() {
     support::reconcile(&f.flavite);
     let token = f.flavite.submit_catalog().unwrap();
     let outcomes = served(&f.flavite, Instant::now() + Duration::from_secs(10));
-    let outcome = outcomes.iter().find(|o| o.token == token).unwrap();
+    let outcome = outcomes.iter().rev().find(|o| o.token == token).unwrap();
     let ContextQueryResult::Catalog { entries, .. } = &outcome.result else {
         panic!("expected catalog: {:?}", outcome.result);
     };

@@ -70,7 +70,7 @@ fn harness(notes: &[(&str, &str)]) -> ServiceHarness {
     use flavite_vault::session::Session;
 
     let fs = std::sync::Arc::new(MemFs::new());
-    let root = std::path::PathBuf::from("/test/search-sessions");
+    let root = std::path::PathBuf::from(format!("/test/search-sessions-{}", uuid::Uuid::new_v4()));
     fs.create_dir_all(&root).unwrap();
     for (name, body) in notes {
         fs.write_new(&root.join(name), body.as_bytes()).unwrap();

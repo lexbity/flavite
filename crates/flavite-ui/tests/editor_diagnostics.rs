@@ -23,9 +23,17 @@ const CHAR_SEED: &str = "z";
 const SEED_BODY: &str = "SEEDED_NOTE_FRAGMENT_7f3a alpha\nbeta gamma\n";
 
 fn fixture(seed: u64) -> (support::UiFixture, TabId) {
+    // Private recovery backing uses the real OS filesystem; give each fixture
+    // a unique root (without containing PATH_SEED, which the diagnostics ring
+    // scan asserts is never leaked).
+    let root = format!(
+        "{}/flavite-ui-diag-{seed}-{}",
+        std::env::temp_dir().display(),
+        uuid::Uuid::new_v4()
+    );
     let mut f = support::ui_fixture(
         seed,
-        &format!("/{PATH_SEED}/diag-{seed}"),
+        &root,
         &[support::SeedNote {
             components: &["diag.md"],
             body: SEED_BODY,

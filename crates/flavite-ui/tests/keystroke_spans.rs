@@ -81,7 +81,7 @@ impl Subscriber for RecordingSubscriber {
 fn fixture(seed: u64) -> (support::UiFixture, flavite_workspace::TabId) {
     let mut f = support::ui_fixture(
         seed,
-        &format!("/test/keystroke-spans-{seed}"),
+        &support::unique_root("keystroke-spans").to_string_lossy(),
         &[support::SeedNote {
             components: &["note.md"],
             body: "hello world\n",

@@ -68,11 +68,8 @@ fn vault_changed_pulses_coalesce_and_converge_to_a_fresh_page() {
     // A new note lands and reconciles; an explicit refresh converges to the
     // fresh page without ever going blank, and coalescing (never two live
     // host-turn reads) is covered by the app state-machine unit tests.
-    fs.write_new(
-        std::path::Path::new("/test/context-routing/late.md"),
-        b"Late arrival.\n",
-    )
-    .expect("write late note");
+    fs.write_new(&app.root().join("late.md"), b"Late arrival.\n")
+        .expect("write late note");
     let _ = app.update(Message::RunCoreCommand("vault.reconcile"));
     wait_for(&mut app, "reconcile drained", |app| {
         app.pending_operations() == 0

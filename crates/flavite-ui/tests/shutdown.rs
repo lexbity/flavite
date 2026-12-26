@@ -20,9 +20,16 @@ use std::time::{Duration, Instant};
 use support::UiFixture;
 
 fn fixture() -> UiFixture {
+    // Private recovery backing uses the real OS filesystem, so a fixed root
+    // lets these parallel tests collide through recovery journals.
+    let root = format!(
+        "{}/flavite-ui-shutdown-{}",
+        std::env::temp_dir().display(),
+        uuid::Uuid::new_v4()
+    );
     let mut fixture = support::ui_fixture(
         17,
-        "/test/shutdown",
+        &root,
         &[support::SeedNote {
             components: &["alpha.md"],
             body: "# Alpha\n\nalpha body\n",

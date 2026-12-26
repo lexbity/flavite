@@ -23,7 +23,13 @@ pub fn fixture() -> (App, MemFs, tempfile::TempDir) {
 /// The same real UI/Session/index fixture over caller-supplied notes.
 pub fn fixture_with(notes: &[(&str, &str)]) -> (App, MemFs, tempfile::TempDir) {
     let fs = MemFs::new();
-    let root = std::path::PathBuf::from("/test/context-routing");
+    // Private recovery backing uses the real OS filesystem, so a fixed root
+    // lets parallel test binaries collide through leftover recovery journals.
+    let root = std::path::PathBuf::from(format!(
+        "{}/flavite-ui-context-routing-{}",
+        std::env::temp_dir().display(),
+        uuid::Uuid::new_v4()
+    ));
     fs.create_dir_all(&root).unwrap();
     for (name, body) in notes {
         let path = root.join(name);
@@ -48,6 +54,9 @@ pub fn fixture_with(notes: &[(&str, &str)]) -> (App, MemFs, tempfile::TempDir) {
         .unwrap()
         .start()
         .unwrap();
+    actor
+        .wait_until_ready(std::time::Duration::from_secs(30))
+        .expect("initial scan ready");
     let session = Session::new(
         identity.clone(),
         actor,

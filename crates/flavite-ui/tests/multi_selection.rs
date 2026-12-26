@@ -18,9 +18,16 @@ use std::time::{Duration, Instant};
 const BODY: &str = "one café\nsecond line\nthird row\n";
 
 fn fixture(seed: u64) -> (support::UiFixture, TabId) {
+    // Private recovery backing uses the real OS filesystem, so seed-scoped
+    // fixed roots leak recovery journals between tests sharing a seed.
+    let root = format!(
+        "{}/flavite-ui-multi-{seed}-{}",
+        std::env::temp_dir().display(),
+        uuid::Uuid::new_v4()
+    );
     let mut f = support::ui_fixture(
         seed,
-        &format!("/test/multi-{seed}"),
+        &root,
         &[
             support::SeedNote {
                 components: &["note.md"],
@@ -654,7 +661,7 @@ fn large_input_fixture(seed: u64) -> (support::UiFixture, TabId, Vec<usize>) {
     let text = line.repeat(1024 * 1024 / line.len() + 1);
     let mut f = support::ui_fixture(
         seed,
-        "/test/large-input",
+        &support::unique_root("large-input").to_string_lossy(),
         &[support::SeedNote {
             components: &["note.md"],
             body: &text,

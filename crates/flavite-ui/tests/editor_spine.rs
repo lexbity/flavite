@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 fn fixture(seed: u64) -> (support::UiFixture, TabId) {
     let mut f = support::ui_fixture(
         seed,
-        &format!("/test/spine-{seed}"),
+        &support::unique_root("spine").to_string_lossy(),
         &[support::SeedNote {
             components: &["note.md"],
             body: "one café\nsecond line\n",

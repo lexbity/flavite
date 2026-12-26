@@ -60,7 +60,11 @@ fn set_setting(app: &mut App, id: &str, value: SettingValue) {
 
 #[test]
 fn theme_choices_switch_the_resolved_scheme() {
-    let mut fixture = ui_fixture(1111, "/appearance-theme", &seed());
+    let mut fixture = ui_fixture(
+        1111,
+        &support::unique_root("appearance-theme").to_string_lossy(),
+        &seed(),
+    );
     let app = &mut fixture.app;
     assert_eq!(
         app.appearance.scheme(),
@@ -91,7 +95,11 @@ fn theme_choices_switch_the_resolved_scheme() {
 
 #[test]
 fn preference_edits_persist_and_reload_through_the_vault_document() {
-    let mut fixture = ui_fixture(1112, "/appearance-persist", &seed());
+    let mut fixture = ui_fixture(
+        1112,
+        &support::unique_root("appearance-persist").to_string_lossy(),
+        &seed(),
+    );
     let app = &mut fixture.app;
     set_setting(app, "appearance.theme", SettingValue::Str("light".into()));
     set_setting(app, "appearance.scale_pct", SettingValue::Int(150));
@@ -151,12 +159,16 @@ fn preference_edits_persist_and_reload_through_the_vault_document() {
 
 #[test]
 fn unreadable_or_future_documents_disable_edits_instead_of_overwriting() {
-    let mut fixture = ui_fixture(1113, "/appearance-corrupt", &seed());
+    let mut fixture = ui_fixture(
+        1113,
+        &support::unique_root("appearance-corrupt").to_string_lossy(),
+        &seed(),
+    );
     let app = &mut fixture.app;
     // Corrupt the vault settings document directly on the fixture fs, then
     // load it as attach would. The store refuses non-TOML payloads, so the
     // corrupt case is a torn document the codec cannot parse.
-    let settings_path = std::path::Path::new("/appearance-corrupt/.flavite/settings.toml");
+    let settings_path = &app.root().join(".flavite/settings.toml");
     fixture.fs.remove(settings_path).expect("seed removed");
     fixture
         .fs
@@ -194,7 +206,11 @@ fn unreadable_or_future_documents_disable_edits_instead_of_overwriting() {
 
 #[test]
 fn out_of_range_edit_inputs_are_refused_without_changing_state() {
-    let mut fixture = ui_fixture(1114, "/appearance-bounds", &seed());
+    let mut fixture = ui_fixture(
+        1114,
+        &support::unique_root("appearance-bounds").to_string_lossy(),
+        &seed(),
+    );
     let app = &mut fixture.app;
     set_setting(app, "appearance.scale_pct", SettingValue::Int(300));
     assert!(
@@ -219,7 +235,11 @@ fn out_of_range_edit_inputs_are_refused_without_changing_state() {
 
 #[test]
 fn shortcut_overrides_reject_collisions_and_os_reserved_chords() {
-    let mut fixture = ui_fixture(1115, "/appearance-shortcuts", &seed());
+    let mut fixture = ui_fixture(
+        1115,
+        &support::unique_root("appearance-shortcuts").to_string_lossy(),
+        &seed(),
+    );
     let app = &mut fixture.app;
     // A collision with another command is refused with a named conflict.
     let _ = app.set_shortcut_override("workspace.find", Some("Mod+W".into()));
@@ -282,7 +302,11 @@ fn shortcut_overrides_reject_collisions_and_os_reserved_chords() {
 
 #[test]
 fn keyboard_resolution_uses_the_effective_table_exactly() {
-    let mut fixture = ui_fixture(1116, "/appearance-keys", &seed());
+    let mut fixture = ui_fixture(
+        1116,
+        &support::unique_root("appearance-keys").to_string_lossy(),
+        &seed(),
+    );
     let app = &mut fixture.app;
     // Default: Mod+F resolves find; Mod+Shift+F is the RFC-0006 S07 vault
     // Find command (exact match).
@@ -323,7 +347,11 @@ fn keyboard_resolution_uses_the_effective_table_exactly() {
 
 #[test]
 fn appearance_edits_never_change_document_bytes() {
-    let mut fixture = ui_fixture(1117, "/appearance-bytes", &seed());
+    let mut fixture = ui_fixture(
+        1117,
+        &support::unique_root("appearance-bytes").to_string_lossy(),
+        &seed(),
+    );
     let app = &mut fixture.app;
     open_note(app);
     set_setting(app, "appearance.theme", SettingValue::Str("light".into()));
@@ -335,7 +363,7 @@ fn appearance_edits_never_change_document_bytes() {
     pump_all(app);
     let bytes = fixture
         .fs
-        .read_if_exists(std::path::Path::new("/appearance-bytes/appearance.md"))
+        .read_if_exists(&fixture.app.root().join("appearance.md"))
         .expect("note file exists")
         .expect("note file readable");
     assert_eq!(
@@ -346,7 +374,11 @@ fn appearance_edits_never_change_document_bytes() {
 
 #[test]
 fn scale_changes_reproject_geometry_without_rewriting_ratios() {
-    let mut fixture = ui_fixture(1118, "/appearance-geometry", &seed());
+    let mut fixture = ui_fixture(
+        1118,
+        &support::unique_root("appearance-geometry").to_string_lossy(),
+        &seed(),
+    );
     let app = &mut fixture.app;
     open_note(app);
     // Split for a two-group tree through the host catalog.
@@ -368,7 +400,11 @@ fn scale_changes_reproject_geometry_without_rewriting_ratios() {
 
 #[test]
 fn sidebar_presentation_persists_and_survives_a_fresh_host() {
-    let mut fixture = ui_fixture(1119, "/appearance-sidebar", &seed());
+    let mut fixture = ui_fixture(
+        1119,
+        &support::unique_root("appearance-sidebar").to_string_lossy(),
+        &seed(),
+    );
     let app = &mut fixture.app;
     assert!(app.sidebar_open(), "the registry default opens the sidebar");
     let _ = app.update(Message::ToggleSidebar);

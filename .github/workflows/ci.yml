@@ -437,6 +437,10 @@ jobs:
     if: github.event_name == 'push'
     env:
       CARGO_INCREMENTAL: "0"
+      # Pin the toolchain explicitly so rustup never tries to fetch
+      # channel-rust-1.98.1.toml while `network-denied` runs under unshare -n
+      # (a test builds the regex helper in a scratch target dir via cargo).
+      RUSTUP_TOOLCHAIN: "1.98.1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
